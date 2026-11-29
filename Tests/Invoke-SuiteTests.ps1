@@ -224,6 +224,14 @@ $tjManifest = Import-PowerShellDataFile -Path (Join-Path $SuiteRoot 'Cleanups\Te
 Test-SuiteCheck -Name 'Extension: TempAndJunkFiles has DiskCleanupSagerun' -Pass ([string]::IsNullOrWhiteSpace($tjManifest.DiskCleanupSagerun) -eq $false)
 Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans %LOCALAPPDATA%\Temp' -Pass ([bool](@($tjManifest.Directories) -like '%LOCALAPPDATA%\Temp'))
 Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans Chrome caches' -Pass ([bool](@($tjManifest.Directories) -like '*Chrome*Cache*').Count -ge 3)
+Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans Edge caches and NVIDIA DXCache' -Pass (
+    ([bool](@($tjManifest.Directories) -like '*Edge*Cache*').Count -ge 3) -and
+    (@($tjManifest.Directories) -contains '%APPDATA%\..\locallow\NVIDIA\DXCache'))
+$firefoxDirs = @($tjManifest.Directories | Where-Object { $_ -like '*Firefox*' })
+Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans Firefox cache subdirectories but not profile state' -Pass (
+    ($firefoxDirs -like '*\cache2').Count -eq 1 -and
+    ($firefoxDirs -like '*\startupCache').Count -eq 1 -and
+    @($firefoxDirs | Where-Object { $_ -like '*\settings' -or $_ -like '*\safebrowsing' -or $_ -like '*\remote-settings' }).Count -eq 0)
 
 $dnsManifest = Import-PowerShellDataFile -Path (Join-Path $SuiteRoot 'Cleanups\DNSReset\Manifest.psd1')
 Test-SuiteCheck -Name 'Extension: DNSReset includes RSS tuning command' -Pass ([bool](@($dnsManifest.Commands) -like 'netsh int tcp set global rss=disabled'))
@@ -239,6 +247,7 @@ foreach ($rel in @(
     'Tests\Invoke-SuiteTests.ps1', 'Tests\Invoke-PS51ParseCheck.ps1',
     'Core\CleanupEngine.ps1', 'Core\WCS.Catalog.ps1', 'Core\WCS.Menu.ps1', 'Core\WCS.Updates.ps1', 'Core\WCS.Scheduler.ps1',
     'Tools\Restore-WCSBackup.ps1', 'Tools\Review-WCSBackup.ps1', 'Tools\New-WCSZip.ps1', 'Launcher.ps1',
+    'Tools\Compact-WSLVHDX.ps1', 'Tools\Clear-WSLCaches.ps1', 'Tools\WSL-Caches.psd1',
     'LICENSE', 'CHANGELOG.md', 'VERSION', 'README.md'
 )) {
     Test-SuiteCheck -Name "File exists: $rel" -Pass (Test-Path (Join-Path $SuiteRoot $rel))
@@ -520,6 +529,65 @@ Test-SuiteCheck -Name 'Review: tool has -List/-Cleanup/-Restore, uses Get-SuiteB
     $reviewText -match 'Restore-WCSBackup\.ps1')
 Test-SuiteCheck -Name 'Engine: Get-SuiteBackupReview enumerates Backups records' -Pass (
     $engineText -match 'function Get-SuiteBackupReview')
+
+# 9d2. WSL maintenance tools -------------------------------------------------------------
+$compactTool = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Tools\Compact-WSLVHDX.ps1') -ErrorAction SilentlyContinue
+$cacheTool = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Tools\Clear-WSLCaches.ps1') -ErrorAction SilentlyContinue
+$cachesManifest = Import-PowerShellDataFile -Path (Join-Path $SuiteRoot 'Tools\WSL-Caches.psd1') -ErrorAction SilentlyContinue
+Test-SuiteCheck -Name 'WSL compact: self-elevates, detaches from WSL, previews safely' -Pass (
+    $compactTool -match 'SupportsShouldProcess' -and
+    $compactTool -match '-Verb RunAs' -and
+    $compactTool -match 'function Test-WCSRanInsideWSL' -and
+    $compactTool -match 'if \(\$WhatIfPreference\)' -and
+    $compactTool -match 'exit 0')
+Test-SuiteCheck -Name 'WSL compact: wsl --manage + diskpart retry, Docker service and swap cleanup' -Pass (
+    $compactTool -match 'wsl --manage \$Name --compact' -and
+    $compactTool -match 'Invoke-WCSDiskPartCompact' -and
+    $compactTool -match 'for \(\$attempt = 1; \$attempt -le \$Retries' -and
+    $compactTool -match 'com\.docker\.service' -and
+    $compactTool -match 'swap\.vhdx')
+Test-SuiteCheck -Name 'WSL compact: Docker decline cancels, set-sparse failures counted, internal switches hidden' -Pass (
+    $compactTool -match '\$dockerApproved' -and
+    $compactTool -match 'Cancelled by ShouldProcess - Docker' -and
+    $compactTool -match 'sparseExit -ne 0' -and
+    $compactTool -match 'DontShow')
+Test-SuiteCheck -Name 'WSL caches: manifest-driven, -List/-Category/-All/-WhatIf, base64 shell delivery' -Pass (
+    $cacheTool -match 'SupportsShouldProcess' -and
+    $cacheTool -match '\[switch\]\$List' -and
+    $cacheTool -match '\[string\[\]\]\$Category' -and
+    $cacheTool -match '\[switch\]\$All' -and
+    $cacheTool -match 'Import-PowerShellDataFile' -and
+    $cacheTool -match 'base64 -d \| sh')
+Test-SuiteCheck -Name 'WSL caches: validator and safe glob expansion block protected paths' -Pass (
+    $cacheTool -match 'function Test-WCSCacheManifest' -and
+    $cacheTool -match '\$NeverDeleteFragments' -and
+    $cacheTool -match 'OrdinalIgnoreCase' -and
+    $cacheTool -match 'Unknown cache category' -and
+    $cacheTool -match 'find \$rootQuoted -maxdepth 1' -and
+    $cacheTool -match '_failed=0')
+if ($null -ne $cachesManifest) {
+    $cacheCategories = @($cachesManifest.Categories | Where-Object { $null -ne $_ })
+    Test-SuiteCheck -Name "WSL caches: manifest defines $($cacheCategories.Count) categories" -Pass ($cacheCategories.Count -ge 10)
+    $shaped = @($cacheCategories | Where-Object { $_.Name -and $_.Description -and ($null -ne $_.DefaultOn) -and (@($_.Paths).Count -gt 0 -or $_.Command) })
+    Test-SuiteCheck -Name 'WSL caches: every category has Name/Description/DefaultOn and Paths or Command' -Pass ($shaped.Count -eq $cacheCategories.Count)
+    $categoryNames = @($cacheCategories | ForEach-Object { [string]$_.Name })
+    foreach ($required in @('GradleCaches', 'npmCache', 'SdkmanInstallers', 'KotlinCaches', 'CargoCaches', 'BunCache')) {
+        Test-SuiteCheck -Name "WSL caches: manifest has '$required' category" -Pass ($categoryNames -contains $required)
+    }
+    $neverDelete = @('HermesUvCache', 'PlatformIOToolchains', 'NodeToolchains', 'DownloadedBinaries', 'BuildOutputs', 'NodeModules', 'VSCodeServerExtensions', 'DockerCliCache')
+    $leaked = @($neverDelete | Where-Object { $categoryNames -contains $_ })
+    Test-SuiteCheck -Name 'WSL caches: toolchains, binaries, build outputs, extensions and Docker config are not selectable' -Pass ($leaked.Count -eq 0)
+    $needsPreview = @($cacheCategories | Where-Object { $_.Command -and -not $_.PreviewCommand })
+    Test-SuiteCheck -Name 'WSL caches: every Command has a PreviewCommand' -Pass ($needsPreview.Count -eq 0)
+} else {
+    Test-SuiteCheck -Name 'WSL caches: manifest imports' -Pass $false
+}
+Test-SuiteCheck -Name 'Smoke: Clear-WSLCaches -List exits 0' -Pass (
+    $null -ne $cacheTool -and
+    ((& (Join-Path $SuiteRoot 'Tools\Clear-WSLCaches.ps1') -List *>&1 | Out-String) -match 'WSL cache categories'))
+Test-SuiteCheck -Name 'Smoke: Compact-WSLVHDX -WhatIf exits 0 (no shutdown)' -Pass (
+    $null -ne $compactTool -and
+    ((& (Join-Path $SuiteRoot 'Tools\Compact-WSLVHDX.ps1') -WhatIf *>&1 | Out-String) -notmatch 'FAILED'))
 
 # 9e. Smoke: new CLI surfaces exit cleanly ----------------------------------------------
 Write-Host 'Running feature smokes (-ReviewBackups, -Apply -Quick reject, -Quick preview)...'

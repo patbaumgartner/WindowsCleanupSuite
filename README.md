@@ -134,6 +134,45 @@ Individual scripts still work standalone (all cleanups support `-WhatIf`):
 & 'WindowsCleanupSuite\Cleanups\WindowsSpeedup\Disable-ServicesAndTasks.ps1' -WhatIf -Profile Balanced
 ```
 
+### WSL maintenance tools
+
+Two standalone tools keep a WSL2 workstation from slowly filling the host disk. Both
+support `-WhatIf`; neither is part of the Level 1-4 cleanup profile.
+
+```powershell
+# 1. Free space INSIDE a distro (regenerable caches, manifest-driven)
+& 'WindowsCleanupSuite\Tools\Clear-WSLCaches.ps1' -WhatIf          # sizes only, no deletes
+& 'WindowsCleanupSuite\Tools\Clear-WSLCaches.ps1' -List            # show every category
+& 'WindowsCleanupSuite\Tools\Clear-WSLCaches.ps1' -Category GradleCaches,npmCache
+& 'WindowsCleanupSuite\Tools\Clear-WSLCaches.ps1' -All             # include opt-in categories
+
+# 2. Shrink the host VHDX files after deleting files inside WSL
+& 'WindowsCleanupSuite\Tools\Compact-WSLVHDX.ps1' -WhatIf          # list disks, no shutdown
+& 'WindowsCleanupSuite\Tools\Compact-WSLVHDX.ps1'                  # UAC prompt, then compact
+& 'WindowsCleanupSuite\Tools\Compact-WSLVHDX.ps1' -Distro Ubuntu -SetSparse
+```
+
+`Clear-WSLCaches` reads `Tools\WSL-Caches.psd1`: add a category there (name, description,
+`DefaultOn`, and `Paths` or `Command`, plus a `PreviewCommand` for any `Command`) to
+support another regenerable cache without touching code. Opt-in categories are things
+that can be rebuilt but are expensive to regenerate (Android system images, downloaded
+Playwright browsers). The manifest is validated on every run: paths must stay under
+`$HOME`, wildcards may only appear in the final segment, duplicate names and custom
+manifests are checked, and globs are expanded with `find` rather than shell word
+splitting. Installed toolchains, downloaded binaries, build outputs, `node_modules`
+folders, installed VS Code server extensions, Docker Desktop/buildx configuration and
+workspace-specific caches (such as the Synology hermes-agent uv cache) are rejected by
+the validator and can never be removed.
+
+`Compact-WSLVHDX` discovers WSL2 disks from the registry, shuts WSL down, stops
+`com.docker.service` while it works, compacts each VHDX with retries, and removes
+orphaned `swap.vhdx` files. It asks for Administrator through UAC when needed and
+relaunches itself detached if you invoke it from inside WSL (otherwise terminating
+the distro would kill the script). Logs go to `Logs\WSLVHDX-*.log`.
+
+Typical routine: clear caches first, then compact. Run the cache tool on a quiet
+machine - deleting caches can slow the next build.
+
 ---
 
 ## 🧹 What it cleans
@@ -148,7 +187,7 @@ Individual scripts still work standalone (all cleanups support `-WhatIf`):
 | **AI** | Copilot/Recall/Click-to-Do, WSAIFabricSvc + AI policies in Edge/Chrome/Paint/Notepad. |
 | **OneDrive** | OneDrive Run entry + startup flag + logon/update tasks; `OneDrive.Sync.Service` → Manual (files stay local, manual launch works). |
 | **ExtremeExtras** (Level 4) | Disables `AppReadiness`, `StoreBrokerService` and `SmsRouter`; `WpnUserService` is protected so tray icons keep working. |
-| **Maintenance** | Temp/junk files, caches, prefetch, event logs, Disk Cleanup (`cleanmgr`), defrag. |
+| **Maintenance** | Temp/junk files, Chrome/Edge/Firefox profile caches, NVIDIA shader caches, prefetch, event logs, Disk Cleanup (`cleanmgr`), defrag. |
 | **DNS** | DNS flush, IP stack reset, TCP autotuning + RSS tuning. |
 | **WindowsUpdates** | WU service → Manual, auto-restart off, drivers excluded, DO off. |
 | **PowerPlan** | Ultimate Performance plan + hibernate off. |
@@ -306,7 +345,10 @@ WindowsCleanupSuite/
 ├── Tools\
 │   ├── Restore-WCSBackup.ps1        # Restore backups + System Restore points
 │   ├── Review-WCSBackup.ps1         # Review backup records (-List / interactive) before restoring
-│   └── New-WCSZip.ps1               # Structure-preserving zip builder (releases/snapshots)
+│   ├── New-WCSZip.ps1               # Structure-preserving zip builder (releases/snapshots)
+│   ├── Clear-WSLCaches.ps1          # Manifest-driven cache cleanup inside a WSL distro
+│   ├── WSL-Caches.psd1              # Extensible list of cache categories and paths
+│   └── Compact-WSLVHDX.ps1          # WSL2 VHDX compaction + orphaned swap cleanup (self-elevating)
 ├── Audit\                           # State / installed software / running services / health
 │                                    # checks + Perf-Snapshot (before/after comparisons)
 ├── Tests\

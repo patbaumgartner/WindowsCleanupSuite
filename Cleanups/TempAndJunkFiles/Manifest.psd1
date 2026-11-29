@@ -2,7 +2,7 @@
 @{
     Project = 'WindowsCleanupSuite'
     Cleanup = 'TempAndJunkFiles'
-    Description = 'Deletes temporary files, log files, event logs, prefetch, crash dumps, PowerShellReadLine cache, caches and other junk (Chainski WindowsCleanerUtility + Marvin700 Windows Cleanup).'
+    Description = 'Deletes temporary files, log files, event logs, prefetch, crash dumps, PowerShellReadLine cache, Chrome/Edge/Firefox profile caches, NVIDIA shader caches and other junk (Chainski WindowsCleanerUtility + Marvin700 Windows Cleanup).'
     ProtectedPatterns = @('*DSA*', '*Driver*Support*')
 
     Directories = @(
@@ -33,7 +33,15 @@
         '%LOCALAPPDATA%\Temp',
         '%LOCALAPPDATA%\Google\Chrome\User Data\Default\Cache',
         '%LOCALAPPDATA%\Google\Chrome\User Data\Default\Code Cache',
-        '%LOCALAPPDATA%\Google\Chrome\User Data\Default\GPUCache'
+        '%LOCALAPPDATA%\Google\Chrome\User Data\Default\GPUCache',
+        '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Cache',
+        '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Code Cache',
+        '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\GPUCache',
+        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\cache2',
+        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\startupCache',
+        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\thumbnails',
+        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\jumpListCache',
+        '%APPDATA%\..\locallow\NVIDIA\DXCache'
     )
     FilePatterns = @('*.tmp', '*.log', '*.old', '*.trace', '*.bak', 'memory.dmp')
     ClearEventLogs = $true

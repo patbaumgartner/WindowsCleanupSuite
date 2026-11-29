@@ -3,6 +3,23 @@
 All notable changes to WindowsCleanupSuite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.3.0] - 2026-11-29 - WSL maintenance tools
+
+### Added
+- **Tools\Clear-WSLCaches.psd1** - manifest-driven cleanup of regenerable caches inside a WSL distro. `-WhatIf` reports sizes without deleting, `-List` shows all categories, `-Category` selects specific ones and `-All` includes opt-in categories. The shell script is delivered as base64 so UNC/quoting issues cannot break it. A manifest validator rejects unsafe paths, protected-path fragments, duplicate names, wildcard abuse, Commands without a PreviewCommand and unknown `-Category` names; globs are expanded with `find` instead of unquoted shell word splitting so `$HOME` paths with spaces are safe.
+- **Tools\WSL-Caches.psd1** - 20 extensible cache categories informed by a real workstation: Gradle/Kotlin DSL/wrapper, Maven, npm/npx, Bun, Yarn/pnpm, SDKMAN installers, Cargo, Go, NuGet, uv, pip, Android build caches, VS Code server caches, PlatformIO and miscellaneous caches. Expensive-to-rebuild regenerable items (Android system images, downloaded Playwright browsers) are opt-in. Installed toolchains, downloaded binaries, build outputs, node_modules, installed VS Code server extensions, Docker Desktop/buildx configuration and workspace-specific caches are excluded by both the manifest and the validator and can never be selected. User data (SDKMAN candidates, AVD configs, VS Code settings, state databases) is deliberately excluded too.
+- **Tools\Compact-WSLVHDX.ps1** - discovers WSL2 disks from the registry, stops `com.docker.service` and Docker Desktop, shuts WSL down, compacts distro disks via `wsl --manage` (with retries) and Docker's `docker_data.vhdx` via `diskpart`, then removes orphaned `swap.vhdx` files and restarts the service. It self-elevates through UAC, relaunches detached when started inside WSL, logs sizes before/after to `Logs\WSLVHDX-*.log`, and offers opt-in `-SetSparse`.
+- README usage/architecture sections and structural tests covering both tools and the manifest.
+- **Cleanups\TempAndJunkFiles\Manifest.psd1** - added Edge profile `Cache`/`Code Cache`/`GPUCache`, Firefox `cache2`/`startupCache`/`thumbnails`/`jumpListCache` (all profiles via `*`), and NVIDIA `LocalLow\DXCache` targets; about 1.7 GB on this workstation. Only cache subdirectories are cleaned, never browser profile data (`settings`, `safebrowsing`, `remote-settings`, logins, history and bookmarks are untouched).
+
+### Fixed
+- **Tools\Clear-WSLCaches.ps1** - generated shell no longer uses unquoted word splitting for globs (a `$HOME` containing spaces could previously make `rm -rf` target an unrelated parent), reports shell failures through the exit code, and rejects unknown `-Category` names instead of exiting successfully with no work. Hard-coded user-specific Kotlin and Python paths were replaced with generic `$HOME` patterns.
+- **Tools\Compact-WSLVHDX.ps1** - declining the Docker service/Desktop stop now cancels before `wsl --shutdown`, `-SetSparse` failures are counted and fail the run, internal relaunch switches are hidden from help, swap discovery skips reparse points, and preview text no longer claims no file is written.
+
+### Notes
+- Recommended routine: run `Clear-WSLCaches -WhatIf`, then `Clear-WSLCaches`, then `Compact-WSLVHDX`. Cache deletion can slow the next build; do it on a quiet machine.
+- Neither tool is part of the Level 1-4 cleanup profiles; both are standalone and must be invoked explicitly.
+
 ## [1.2.5] - 2026-11-25 - kDrive tray icon restored after notification service fix
 
 ### Fixed
