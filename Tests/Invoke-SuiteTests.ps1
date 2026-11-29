@@ -582,10 +582,9 @@ if ($null -ne $cachesManifest) {
 } else {
     Test-SuiteCheck -Name 'WSL caches: manifest imports' -Pass $false
 }
-$listOutput = if ($null -ne $cacheTool) { (& (Join-Path $SuiteRoot 'Tools\Clear-WSLCaches.ps1') -List *>&1 | Out-String) } else { '' }
-if ($listOutput -and $listOutput -notmatch 'WSL cache categories') { Write-Host "DEBUG Clear-WSLCaches -List output: $listOutput" }
 Test-SuiteCheck -Name 'Smoke: Clear-WSLCaches -List exits 0' -Pass (
-    $null -ne $cacheTool -and ($listOutput -match 'WSL cache categories'))
+    $null -ne $cacheTool -and
+    ((& (Join-Path $SuiteRoot 'Tools\Clear-WSLCaches.ps1') -List *>&1 | Out-String) -match 'WSL cache categories'))
 Test-SuiteCheck -Name 'Smoke: Compact-WSLVHDX -WhatIf exits 0 (no shutdown)' -Pass (
     $null -ne $compactTool -and
     ((& (Join-Path $SuiteRoot 'Tools\Compact-WSLVHDX.ps1') -WhatIf *>&1 | Out-String) -notmatch 'FAILED'))

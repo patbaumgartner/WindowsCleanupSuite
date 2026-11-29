@@ -104,7 +104,7 @@ function Test-WCSCacheManifest {
         if ([string]::IsNullOrWhiteSpace([string]$entry.Description)) { $errors += "Category '$name' has no Description." }
         if ($null -eq $entry.DefaultOn) { $errors += "Category '$name' has no DefaultOn flag." }
 
-        $paths = @($entry.Paths)
+        $paths = @($entry.Paths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
         $command = [string]$entry.Command
         $previewCommand = [string]$entry.PreviewCommand
         if ($paths.Count -eq 0 -and [string]::IsNullOrWhiteSpace($command)) {
@@ -250,7 +250,7 @@ function New-WCSCacheShellScript {
         $name = [string]$entry.Name
         $desc = [string]$entry.Description
         $lines += "echo '[wcs] $name - $desc'"
-        foreach ($pattern in @($entry.Paths)) {
+        foreach ($pattern in @($entry.Paths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })) {
             $lines += New-WCSCachePathLines -PathPattern ([string]$pattern) -Preview $Preview
         }
         if ($entry.Command) {
