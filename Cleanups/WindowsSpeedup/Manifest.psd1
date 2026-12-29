@@ -9,11 +9,39 @@
     Cleanup           = 'WindowsSpeedup'
     Description       = 'Disables nonessential Windows services and scheduled tasks to speed up boot and reduce background load.'
     ProtectedPatterns = @(
+        # Driver & support tooling - NEVER disable (driver/software upgrade path):
+        # Intel Driver & Support Assistant (DSAService/DSAUpdateService/DSATray)
+        # and Dell Command Update / Dell Update (DellCommandUpdate, UpdateService).
         '*DSA*',
         '*Driver*Support*',
+        # Dell Command Update only - NOT a broad '*Dell*Update*' (that would also
+        # protect the SupportAssist auto-update task this manifest disables).
+        '*Dell Command*Update*',
+        '*DellCommandUpdate*',
+        '*Dell*CommandUpdate*',
+        '*Dell Update*',
+        # Recovery tool stays (needed for OS recovery), SupportAssist proper does not.
+        '*SupportAssist OS Recovery*',
         # kDrive 4.0.4 waits for Windows notification registration before creating
         # its tray icon; disabling this per-user service breaks normal launches.
-        'WpnUserService*'
+        'WpnUserService*',
+        # VPN / secure-access stack - breaking these cuts off remote work:
+        # Cisco Secure Client (vpnagent), Citrix Workspace, GlobalProtect, WireGuard,
+        # OpenVPN, Nord/Surfshark/Mullvad/Tailscale/Proton/PIA/IVPN daemons.
+        '*vpnagent*',
+        '*PanGPS*',
+        '*WireGuard*',
+        '*openvpn*',
+        '*nordvpn*',
+        '*tailscaled*',
+        '*mullvad*',
+        '*ivpn*',
+        '*protonvpn*',
+        '*windscribe*',
+        # Core VPN/remote-access plumbing (built-in VPN client breaks otherwise).
+        'RasMan',
+        'TapiSrv',
+        'RemoteAccess'
     )
     LoginSafeExclusions = @(
         'csc_vpnagent',
@@ -95,6 +123,12 @@
         @{ Name = 'SharedRealitySvc'; Reason = 'Shared Reality Service (telemetry)'; Profile = 'Balanced' },
         @{ Name = 'autotimesvc'; Reason = 'Auto Time Service'; Profile = 'Balanced' },
         @{ Name = 'wisvc'; Reason = 'Windows Insiders Service'; Profile = 'Balanced' },
+        # Known-bad: Intel LMS (Local Management Service, part of Intel AMT/CSME
+        # tooling on vPro machines). Ships listening on all interfaces historically;
+        # affected by AMT vulnerabilities (CVE-2017-5689). Winutil ships a dedicated
+        # "Disable Intel MM (vPro LMS)" tweak. Only exists on machines with Intel
+        # AMT - absent elsewhere, so the exact-name probe simply finds nothing.
+        @{ Name = 'LMS'; Reason = 'Intel Local Management Service (AMT/vPro tooling, known vulnerable - Winutil removes it)'; Profile = 'Balanced' },
         @{ Name = 'SDRSVC'; Reason = 'System Restore Service (set point)'; Profile = 'Balanced' },
         @{ Name = 'MixedRealityOpenXRSvc'; Reason = 'Mixed Reality OpenXR Service'; Profile = 'Balanced' },
         @{ Name = 'WalletService'; Reason = 'Wallet Service'; Profile = 'Balanced' },
@@ -228,7 +262,7 @@
         @{ PackageFamilyPattern = 'Microsoft.OneDrive.Photos_*'; Name = 'State'; DisableValue = 1; Reason = 'OneDrive Photos startup task' },
         @{ PackageFamilyPattern = 'Microsoft.Windows.Photos_*'; Name = 'State'; DisableValue = 1; Reason = 'Photos startup task' },
         @{ PackageFamilyPattern = 'Microsoft.WindowsTerminal_*'; Name = 'State'; DisableValue = 1; Reason = 'Windows Terminal startup task' },
-        @{ PackageFamilyPattern = 'AppUp.IntelArcSoftware_*'; Name = 'State'; DisableValue = 1; Reason = 'Intel Graphics tray startup task' },
+        @{ PackageFamilyPattern = 'AppUp.IntelArcSoftware_*'; Name = 'State'; DisableValue = 1; Reason = 'Intel Graphics tray startup task (protected: WpnUserService dependency — disabling causes kDrive tray-icon hang)' },
         @{ PackageFamilyPattern = 'AppUp.IntelGraphicsExperience_*'; Name = 'State'; DisableValue = 1; Reason = 'Intel Graphics tray startup task (older package)' },
         @{ PackageFamilyPattern = 'Microsoft.M365Companions_*'; Name = 'State'; DisableValue = 1; Reason = 'Microsoft 365 companion startup tasks' },
         @{ PackageFamilyPattern = 'Microsoft.CommandPalette_*'; Name = 'State'; DisableValue = 1; Reason = 'Command Palette startup task' },

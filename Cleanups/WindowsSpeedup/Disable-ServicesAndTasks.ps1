@@ -194,8 +194,8 @@ function Disable-SuiteScheduledTask {
     }
 
     foreach ($task in $matches) {
-        if (Test-SuiteIsProtected -Name $task.TaskName -Manifest $manifest) {
-            Write-Host "  [task]    Skipped (Protected): $($task.TaskName) - $($Entry.Reason)"
+        if (Test-SuiteTaskProtected -TaskPath $task.TaskPath -TaskName $task.TaskName -Manifest $manifest) {
+            Write-Host "  [task]    Skipped (Protected): $($task.TaskPath)$($task.TaskName) - $($Entry.Reason)"
             continue
         }
 
@@ -249,6 +249,9 @@ if ($Quick) {
 } elseif (@($manifest.TaskActionPatterns).Count -gt 0) {
     $seenTasks = @{}
     foreach ($task in @(Get-SuiteCachedTasks)) {
+        # Protection by full identity FIRST (path patterns like '*Dell*', '*Intel*\DSA*'),
+        # so vendor updater tasks with generic names are never disabled.
+        if (Test-SuiteTaskProtected -TaskPath $task.TaskPath -TaskName $task.TaskName -Manifest $manifest) { continue }
         $exe = @($task.Actions | ForEach-Object { [string]$_.Execute }) -join ' '
         foreach ($pattern in @($manifest.TaskActionPatterns)) {
             if ($exe -like "*$($pattern.Pattern)*") {

@@ -67,12 +67,14 @@ function Get-SuiteUninstallIndex {
 }
 
 foreach ($entry in @($manifest.Win32Apps)) {
-    if ($entry.Kept) { Write-Host "  Kept by user request: $($entry.Name)"; continue }
+    if ($entry.Kept) { Write-Host "  Kept by user request: $(Get-SuiteEntryLabel -Entry $entry)"; continue }
 
     # Match installed apps FIRST (read-only, also in preview) so -WhatIf/-Quick report
     # what is actually installed instead of 'Would remove' for every manifest entry.
     $found = $false
-    foreach ($app in @(Get-SuiteUninstallIndex | Where-Object { $_.DisplayName -eq $entry.Name })) {
+    foreach ($app in @(Get-SuiteUninstallIndex | Where-Object {
+        if ($entry.NamePattern) { $_.DisplayName -like $entry.NamePattern } else { $_.DisplayName -eq $entry.Name }
+    })) {
         if ($entry.Publisher -and $app.HasPublisher -and $app.Publisher -notlike $entry.Publisher) {
             Write-Host "  Publisher mismatch for '$($app.DisplayName)' ('$($app.Publisher)' vs '$($entry.Publisher)'), skipping"
             continue
@@ -117,7 +119,7 @@ foreach ($entry in @($manifest.Win32Apps)) {
             Write-Warning "  No uninstaller string for '$($app.DisplayName)' - skipping"
         }
     }
-    if (-not $found) { Write-Host "  Win32 app not installed or no uninstaller: $($entry.Name)" }
+    if (-not $found) { Write-Host "  Win32 app not installed or no uninstaller: $(Get-SuiteEntryLabel -Entry $entry)" }
 }
 
 # ---------------- UWP apps ----------------

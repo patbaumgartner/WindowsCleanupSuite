@@ -3,6 +3,32 @@
 All notable changes to WindowsCleanupSuite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.4.0] - 2026-12-29 - Safety hardening, precision safeguards, Launcher SHA-256 verification
+
+### Added
+- **Launcher SHA-256 verification** - after downloading the release zip, the launcher now fetches the accompanying `.zip.SHA256` asset, computes `Get-FileHash` of the zip, and verifies the hash matches (case-insensitive). On mismatch the run aborts with a clear red error showing expected vs. actual hash. A missing/errored `.SHA256` file produces a yellow warning and proceeds without integrity check — proxy blocks or old releases won't block launch. `-SkipHashCheck` suppresses all verification. HELP block updated.
+
+### Changed
+- **System Restore point reliability** - `New-WCSRestorePoint` now uses the `SystemRestorePointCreationFrequency=0` bypass (Winutil pattern) to force-create restore points even when Windows has already made one within the last 24 hours. The previous value is restored afterwards. This closes the gap where consecutive or scheduled runs would silently fail.
+- **Task-path protection** - `Test-SuiteTaskProtected` added to `CleanupEngine.ps1`. Scheduled-task protection now checks the full identity (`path + \ + name`) against `ProtectedPatterns`, not just the task name. This closes the gap where vendor-updater tasks with generic names (e.g. `\Dell\CommandUpdate\...`, `\Intel\DSA\<guid>`) were still being disabled despite `*Dell*` / `*DSA*` patterns, because the pattern only ever matched the name part. Driver-updater tasks are now protected regardless of name generics.
+- **Win32Apps NamePattern support** - `Disable-InstalledSoftware.ps1` now accepts `NamePattern` entries in `Win32Apps` (previously only `Name` with `-eq` comparison). Added `Get-SuiteEntryLabel` call for consistent logging.
+- **`Microsoft.News`** UWP app added to the bloatware removal list.
+
+### Fixed
+- **`Microsoft.StickyNotes`** missing from UWP bloatware list.
+- **Known-bad Intel LMS service added** (Balanced profile) — Intel Local Management Service ships on AMT/vPro machines, listens on all interfaces historically, and is affected by AMT vulnerabilities (CVE-2017-5689 class); Winutil ships a dedicated removal tweak. Exact-name entry: absent on machines without AMT, so the probe simply finds nothing.
+- **`MSTeams`** (modern personal Teams client) explicitly marked `Kept = $true` alongside the existing `M*S*Teams` entry, so the removal series does not accidentally catch the new client.
+- **Dell driver-updater apps documented as out of scope** in `InstalledSoftware` — a comment now states explicitly that Dell Command Update / Dell Update / SupportAssist OS Recovery are never listed for removal (they deliver BIOS/driver/firmware updates).
+
+### Security / Safety
+- **`ProtectedPatterns` extended** to cover all tracked areas:
+  - Dell Command Update: `*DellCommandUpdate*`, `*Dell*CommandUpdate*`, `*Dell Update*` (task/path matching, not just name).
+  - VPN / secure-access safe-list: `*vpnagent*`, `*PanGPS*`, `*WireGuard*`, `*openvpn*`, `*nordvpn*`, `*tailscaled*`, `*mullvad*`, `*ivpn*`, `*protonvpn*`, `*windscribe*`, `RasMan`, `TapiSrv`, `RemoteAccess`. Cisco, Citrix and other vendor VPN services now putatively protected (pattern vs. service name). Intel LMS remains a targeted removal target.
+- **`*Dolby*` wildcard narrowed to `*DolbyAccess*`** - a bare `*Dolby*` pattern in `InstalledSoftware` also matched `Dolby DAX API Service` / `Dolby Digital Plus` driver components (not just the `Dolby Access` bloat app), and removing those breaks laptop audio. Now `*DolbyAccess*` only.
+- **LoginSafe exclusions clarified** — the exclusion list and its comment now distinguish login-time exclusions from session-Risky gating (no functional change; `WpcMonSvc` stays a Balanced removal, not an exclusion).
+
+---
+
 ## [1.3.0] - 2026-11-29 - WSL maintenance tools
 
 ### Added

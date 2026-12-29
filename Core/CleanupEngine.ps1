@@ -71,6 +71,30 @@ function Test-SuiteIsProtected {
     return $false
 }
 
+function Test-SuiteTaskProtected {
+    <#
+        Scheduled-task protection must consider the FULL task identity
+        (path + name), not just the task name: driver-updater tasks often have
+        generic names (e.g. \Dell\UpdateService\Task, \Intel\DSA\<guid>) that no
+        protected pattern would match, while the PATH reveals the vendor.
+        Checking "path\name" lets patterns like '*Dell*', '*DSA*', '*Intel*Driver*'
+        protect the whole subtree. Name-only matches still work as before.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskPath,
+        [Parameter(Mandatory = $true)][string]$TaskName,
+        [Parameter(Mandatory = $true)]$Manifest
+    )
+
+    if (Test-SuiteIsProtected -Name $TaskName -Manifest $Manifest) { return $true }
+    if (Test-SuiteIsProtected -Name $TaskPath -Manifest $Manifest) { return $true }
+    $identity = "$TaskPath$TaskName"
+    foreach ($pattern in @($Manifest.ProtectedPatterns)) {
+        if ($identity -like $pattern) { return $true }
+    }
+    return $false
+}
+
 function Test-SuiteEntryApplies {
     # Entries without a 'Profile' key run in every profile.
     param([Parameter(Mandatory = $true)]$Entry, [Parameter(Mandatory = $true)][string]$Profile)

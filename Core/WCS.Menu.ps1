@@ -432,10 +432,27 @@ function New-WCSRestorePoint {
     }
     try {
         Enable-ComputerRestore -Drive $env:SystemDrive -ErrorAction Stop
-        $desc = "WindowsCleanupSuite $($(Get-SuiteRoot | Split-Path -Leaf)) - pre-debloat"
-        Checkpoint-Computer -Description $desc -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
-        Write-Host '  System Restore point created: WindowsCleanupSuite - pre-debloat' -ForegroundColor Green
-        return $true
+        # Checkpoint-Computer silently no-ops when a restore point was already
+        # created within the last 24 hours (SystemRestorePointCreationFrequency).
+        # A debloat run that aborts BECAUSE no restore point could be created must
+        # not be blocked by that throttle, so temporarily set the frequency to 0
+        # (Winutil pattern) and restore the previous value afterwards.
+        $freqKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+        $prevFreq = $null
+        try { $prevFreq = (Get-ItemProperty -Path $freqKey -Name 'SystemRestorePointCreationFrequency' -ErrorAction Stop).SystemRestorePointCreationFrequency } catch { $prevFreq = $null }
+        try { Set-ItemProperty -Path $freqKey -Name 'SystemRestorePointCreationFrequency' -Value 0 -Type DWord -ErrorAction Stop } catch { }
+        try {
+            $desc = "WindowsCleanupSuite $($(Get-SuiteRoot | Split-Path -Leaf)) - pre-debloat"
+            Checkpoint-Computer -Description $desc -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+            Write-Host '  System Restore point created: WindowsCleanupSuite - pre-debloat' -ForegroundColor Green
+            return $true
+        } finally {
+            if ($null -ne $prevFreq) {
+                Set-ItemProperty -Path $freqKey -Name 'SystemRestorePointCreationFrequency' -Value $prevFreq -Type DWord -ErrorAction SilentlyContinue
+            } else {
+                Remove-ItemProperty -Path $freqKey -Name 'SystemRestorePointCreationFrequency' -ErrorAction SilentlyContinue
+            }
+        }
     } catch {
         Write-Warning "  Could not create System Restore point: $($_.Exception.Message)"
         return $false

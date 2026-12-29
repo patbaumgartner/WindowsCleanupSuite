@@ -3,13 +3,25 @@
     Project           = 'WindowsCleanupSuite'
     Cleanup           = 'InstalledSoftware'
     Description       = 'Removes commonly unwanted third-party software: Win32 apps via their uninstaller (Discord, Signal, ...), and Windows 10+ UWP apps via Remove-AppxPackage/Remove-AppxProvisionedPackage.'
-    ProtectedPatterns = @('*DSA*', '*Driver*Support*')
+    ProtectedPatterns = @(
+        # Win32 apps: protected patterns match BOTH DISPLAY NAME (uninstaller journal)
+        # AND PACKAGE NAME so Dell Command Update and Intel DSA are never removed
+        # even if they somehow get into Win32Apps removals.
+        '*DSA*',
+        '*Driver*Support*',
+        # Dell Command Update / Dell Update (driver/firmware upgrades - not bloat).
+        '*DellCommandUpdate*',
+        '*Dell*CommandUpdate*',
+        '*Dell Update*'
+    )
 
     # Win32 apps: removed via their UninstallString from the Uninstall registry keys.
     Win32Apps = @(
         # User request: keep these - not flagged as bloatware (Discord, Signal, Telegram, Wavebox, PowerToys, TeamViewer, Dropbox, MS Teams).
         @{ Name = 'Discord';                     Publisher = 'Discord Inc';                     Reason = 'Discord voice/chat client';   Kept = $true },
-        @{ Name = 'Signal 8.36.0';               Publisher = 'Signal Messenger, LLC';           Reason = 'Signal secure messenger';      Kept = $true },
+        # Any Signal install regardless of version suffix survives as Kept
+        # (Pattern-only:matched via -like, no uninstaller pipeline in this catalog).
+        @{ NamePattern = 'Signal*';    Reason = 'Signal secure messenger'; Kept = $true },
         @{ Name = 'Telegram Desktop';            Publisher = 'Telegram FZ-LLC';                 Reason = 'Telegram messenger';           Kept = $true },
         @{ Name = 'Wavebox';                     Publisher = 'The Wavebox Authors';             Reason = 'Wavebox web-apps browser';     Kept = $true },
         @{ Name = 'PowerToys (Preview) x64';     Publisher = 'Microsoft Corporation';           Reason = 'PowerToys utilities';           Kept = $true },
@@ -20,9 +32,15 @@
 
     # UWP apps: removed via Get-AppxPackage -AllUsers + Remove-AppxProvisionedPackage -Online -AllUsers.
     # Lists based on Marvin700 Remove-BloatwareAppsList.ps1, Raphire Win11Debloat, LeDragoX Win-Debloat-Tools.
+    # NOTE: 'MSTeams' and 'M*S*Teams' both listed - 'M*S*Teams' catches the classic
+    # per-machine Teams package; 'MSTeams' the new personal Teams client. If your
+    # org uses Teams and you want it kept, mark the entry Kept = $true.
     UwpApps = @(
-        # User request: kept - not flagged (Microsoft Teams / MSTeams).
-        @{ NamePattern = 'M*S*Teams';                                 Reason = 'Microsoft Teams (24H2+)'; Kept = $true },
+        # User request: kept - not flagged (Microsoft Teams / MSTeams). 'M*S*Teams'
+        # also matches the new 'MSTeams' personal client package, so one entry
+        # covers both; the second entry documents that explicitly.
+        @{ NamePattern = 'M*S*Teams';                                 Reason = 'Microsoft Teams (24H2+ and MSTeams personal client)'; Kept = $true },
+        @{ NamePattern = 'MSTeams';                                   Reason = 'Microsoft Teams personal client (kept by user request)'; Kept = $true },
         # --- Marvin700 Remove-BloatwareAppsList.ps1 - Microsoft Apps ---
         @{ NamePattern = 'Microsoft.3DBuilder';                       Reason = '3D Builder' },
         @{ NamePattern = 'Microsoft.549981C3F5F10';                   Reason = 'Cortana' },
@@ -37,7 +55,9 @@
         @{ NamePattern = 'Microsoft.BingWeather';                    Reason = 'Bing Weather' },
         @{ NamePattern = 'Microsoft.CommsPhone';                      Reason = 'Messaging app' },
         @{ NamePattern = 'Microsoft.ConnectivityStore';              Reason = 'Connectivity Store' },
+        @{ NamePattern = 'MSTeams';                                  Reason = 'Microsoft Teams (personal, new client)' },
         @{ NamePattern = 'Microsoft.Copilot';                         Reason = 'Microsoft Copilot (UWP)' },
+        @{ NamePattern = 'Microsoft.News';                           Reason = 'Microsoft News (Feed)' },
         @{ NamePattern = 'Microsoft.GetHelp';                         Reason = 'GetHelp' },
         @{ NamePattern = 'Microsoft.Getstarted';                      Reason = 'GetStarted (Microsoft 365 setup)' },
         @{ NamePattern = 'Microsoft.Messaging';                       Reason = 'Messaging' },
@@ -56,6 +76,7 @@
         @{ NamePattern = 'Microsoft.Print3D';                         Reason = 'Print 3D' },
         @{ NamePattern = 'Microsoft.SkypeApp';                        Reason = 'Skype (use Discord)' },
         @{ NamePattern = 'Microsoft.Todos';                           Reason = 'Microsoft To Do' },
+        @{ NamePattern = 'Microsoft.MicrosoftStickyNotes';           Reason = 'Sticky Notes' },
         @{ NamePattern = 'Microsoft.Wallet';                         Reason = 'Wallet' },
         @{ NamePattern = 'Microsoft.Whiteboard';                      Reason = 'Microsoft Whiteboard' },
         @{ NamePattern = 'Microsoft.WindowsAlarms';                   Reason = 'Alarms' },
@@ -91,7 +112,10 @@
         @{ NamePattern = '*COOKINGFEVER*';                           Reason = 'Cooking Fever' },
         @{ NamePattern = '*CyberLinkMediaSuiteEssentials*';         Reason = 'CyberLink suite' },
         @{ NamePattern = '*DisneyMagicKingdoms*';                    Reason = 'Disney Magic Kingdoms' },
-        @{ NamePattern = '*Dolby*';                                   Reason = 'Dolby products' },
+        # Dolby Access (gaming/headphone app) only - a bare '*Dolby*' would also
+        # match Dolby DAX API Service / Dolby Digital Plus driver components and
+        # break laptop audio.
+        @{ NamePattern = '*DolbyAccess*';                             Reason = 'Dolby Access app' },
         @{ NamePattern = '*DrawboardPDF*';                          Reason = 'Drawboard PDF' },
         @{ NamePattern = '*Duolingo-LearnLanguagesforFree*';         Reason = 'Duolingo' },
         @{ NamePattern = '*EclipseManager*';                         Reason = 'Eclipse Manager' },
@@ -118,6 +142,8 @@
         @{ NamePattern = '*XING*';                                   Reason = 'XING' },
 
         # --- Marvin700 Remove-BloatwareAppsList.ps1 - ManufacturerApps (Dell/Samsung) ---
+        # Dell Command Update / Dell Update / SupportAssist OS Recovery are NOT
+        # listed: they deliver BIOS/driver/firmware updates and must stay.
         @{ NamePattern = 'DB6EA5DB.MediaSuiteEssentialsforDell';    Reason = 'Dell MediaSuite Essentials' },
         @{ NamePattern = 'DB6EA5DB.PowerDirectorforDell';            Reason = 'Dell PowerDirector' },
         @{ NamePattern = 'DB6EA5DB.Power2GoforDell';                Reason = 'Dell Power2Go' },

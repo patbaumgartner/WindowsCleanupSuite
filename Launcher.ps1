@@ -20,6 +20,11 @@
     It extracts the zip and runs the extracted menu, so you always get the
     latest published version (and can re-run the launcher to update later).
 
+    Integrity: if the source ships a '<zip>.SHA256' checksum file (release
+    assets do, see Tools\New-WCSZip.ps1), the downloaded zip is verified
+    against it - a hash MISMATCH aborts before anything is extracted or run;
+    a missing/unreachable checksum file only warns (proxy-friendly).
+
 .PARAMETER ZipUrl
     Override the zip URL (for testing/forks; also skips the GitHub-API lookup).
 
@@ -37,6 +42,12 @@
 .PARAMETER WhatIf
     Preview the steps (URL, extract dir, menu path) without downloading or running.
 
+.PARAMETER SkipHashCheck
+    Skip SHA-256 integrity verification of the downloaded zip. By default the
+    launcher downloads <zip>.SHA256 from the same location and aborts on mismatch.
+    Use this to disable the check entirely (useful for testing or air-gapped
+    environments where the checksum file is unavailable).
+
 .EXAMPLE
     irm https://raw.githubusercontent.com/patbaumgartner/WindowsCleanupSuite/main/Launcher.ps1 | iex
 #>
@@ -48,7 +59,8 @@ param(
     [string]$Branch = 'main',
     [string]$InstallDir,
     [switch]$Launch = $true,
-    [switch]$WhatIf
+    [switch]$WhatIf,
+    [switch]$SkipHashCheck
 )
 
 # owner/repo for the GitHub API (NOT a full URL - the API path is /repos/{owner}/{repo})
@@ -124,6 +136,48 @@ try {
     exit 1
 }
 if (-not (Test-Path $zipFile)) { Write-Error "Download failed (no file at $zipFile)"; exit 1 }
+
+# --- Integrity check (SHA-256) --------------------------------------------------------
+# Skipped entirely with -SkipHashCheck. The .SHA256 file lives next to the zip (same
+# release asset naming), so it only exists for release downloads.
+if (-not $SkipHashCheck) {
+    $sha256Url = "$($zip.Url).SHA256"
+    Write-Host "Downloading checksum: $sha256Url" -ForegroundColor DarkGray
+    $sha256File = Join-Path $env:TEMP 'WindowsCleanupSuite.zip.SHA256'
+    $sha256Ok  = $false
+    try {
+        # PS 5.1 Invoke-WebRequest does not support -SkipHttpErrorCheck; we rely on
+        # -ErrorAction Stop + catch to abort cleanly on HTTP 4xx/5xx (the checksum file
+        # may simply be absent behind some corporate proxies - not a hard failure).
+        Invoke-WebRequest -Uri $sha256Url -OutFile $sha256File -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        if (Test-Path $sha256File) {
+            $sha256Content = (Get-Content -Path $sha256File -Raw -ErrorAction SilentlyContinue) -replace '\r\n|\n|\r', ''
+            # File may be "<hexhash>  <filename>" or just "<hexhash>" - the first
+            # 64 chars are always the hash, so take a clean substring for the compare.
+            if ($sha256Content -match '^[a-fA-F0-9]{64}') {
+                $expectedHash = $sha256Content.Substring(0, 64).ToUpperInvariant()
+                $actualHash  = (Get-FileHash -Path $zipFile -Algorithm SHA256 -ErrorAction Stop).Hash.ToUpperInvariant()
+                $sha256Ok = $expectedHash -eq $actualHash
+                if (-not $sha256Ok) {
+                    Remove-Item -Path $sha256File -Force -ErrorAction SilentlyContinue
+                    Write-Host ''
+                    Write-Host "SHA-256 MISMATCH - integrity check failed:" -ForegroundColor Red
+                    Write-Host "  Expected: $expectedHash" -ForegroundColor Red
+                    Write-Host "  Actual:   $actualHash" -ForegroundColor Red
+                    Write-Host '  Downloaded file has been discarded. Aborting.' -ForegroundColor Red
+                    exit 1
+                }
+            } else {
+                Write-Host "  Checksum file was retrieved but its format was unexpected - skipping verification." -ForegroundColor Yellow
+            }
+        }
+        Remove-Item -Path $sha256File -Force -ErrorAction SilentlyContinue
+    } catch {
+        # Missing/unreachable .SHA256 file is non-fatal (proxy/rate-limit/old-release).
+        Write-Host "  Could not retrieve SHA-256 checksum file ($sha256Url)" -ForegroundColor Yellow
+        Write-Host '  PROCEEDING WITHOUT INTEGRITY CHECK.' -ForegroundColor Yellow
+    }
+}
 
 if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP 'WindowsCleanupSuite' }
 Write-Host "Extracting to: $InstallDir"
