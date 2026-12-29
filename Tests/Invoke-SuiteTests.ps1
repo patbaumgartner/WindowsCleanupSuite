@@ -600,6 +600,8 @@ Test-SuiteCheck -Name 'Smoke: -Apply + -Quick exits 1 immediately' -Pass ($LASTE
 $quickOut = & $menuScript -NonInteractive -Level 2 -Topics 'ServicesTasks' -Quick *>&1
 $quickExit = $LASTEXITCODE
 $quickPlain = (($quickOut | Out-String) -replace '\x1b\[[0-9;]*m', '')
+# On failure, dump the captured output so CI logs show WHY the preview exited nonzero.
+if ($quickExit -ne 0) { Write-Host "--- Quick smoke output (exit $quickExit) ---"; $quickPlain | ForEach-Object { $_ -split "`n" } | Select-Object -Last 40 | Write-Host; Write-Host '--- end quick smoke output ---' }
 Test-SuiteCheck -Name 'Smoke: -NonInteractive -Level 2 -Topics ServicesTasks -Quick preview exits 0' -Pass ($quickExit -eq 0)
 Test-SuiteCheck -Name 'Smoke: quick preview header shows +quick and +parallel modes' -Pass (
     $quickPlain -match '\+quick' -and $quickPlain -match '\+parallel')
