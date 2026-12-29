@@ -601,7 +601,13 @@ $quickOut = & $menuScript -NonInteractive -Level 2 -Topics 'ServicesTasks' -Quic
 $quickExit = $LASTEXITCODE
 $quickPlain = (($quickOut | Out-String) -replace '\x1b\[[0-9;]*m', '')
 # On failure, dump the captured output so CI logs show WHY the preview exited nonzero.
-if ($quickExit -ne 0) { Write-Host "--- Quick smoke output (exit $quickExit) ---"; $quickPlain | ForEach-Object { $_ -split "`n" } | Select-Object -Last 40 | Write-Host; Write-Host '--- end quick smoke output ---' }
+if ($quickExit -ne 0) {
+    Write-Host "--- Quick smoke output (exit $quickExit) - error lines ---"
+    @($quickOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -or ($_ -is [System.Management.Automation.WarningRecord]) }) | ForEach-Object { Write-Host "  ERR/WARN: $_" }
+    Write-Host "--- Quick smoke output - last 25 lines ---"
+    ($quickPlain -split "`n") | Select-Object -Last 25 | ForEach-Object { Write-Host "  $_" }
+    Write-Host '--- end quick smoke output ---'
+}
 Test-SuiteCheck -Name 'Smoke: -NonInteractive -Level 2 -Topics ServicesTasks -Quick preview exits 0' -Pass ($quickExit -eq 0)
 Test-SuiteCheck -Name 'Smoke: quick preview header shows +quick and +parallel modes' -Pass (
     $quickPlain -match '\+quick' -and $quickPlain -match '\+parallel')
