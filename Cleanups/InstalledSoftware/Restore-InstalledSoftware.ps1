@@ -33,7 +33,13 @@ Write-Host 'Restoring removed Win32 apps'
 foreach ($record in @(Get-SuiteBackupRecords -BackupRoot $backupRoot | Where-Object { $_.Type -eq 'Win32' })) {
     if (-not $record.RegKeyPath -or -not $record.Values) { Write-Warning "Malformed backup record: $($record.Name)"; continue }
     if (-not $PSCmdlet.ShouldProcess($record.Name, 'Restore Win32 app registry entry')) { Write-Host "  Would restore Win32 app: $($record.Name)"; continue }
-    if (-not $isAdmin -and $record.RegKeyPath -like 'HKLM:*') { Write-Host "  Skipped (Admin): $($record.Name)"; continue }
+    if (-not $isAdmin -and $record.RegKeyPath -match 'HKLM:|HKEY_LOCAL_MACHINE') { Write-Host "  Skipped (Admin): $($record.Name)"; continue }
+    # An uninstall entry without its program is a dead row in "Installed apps".
+    $location = @($record.Values | Where-Object { $_.Name -eq 'InstallLocation' } | ForEach-Object { [string]$_.Value }) | Select-Object -First 1
+    if (-not (Test-Path $record.RegKeyPath) -and -not ($location -and (Test-Path -LiteralPath $location))) {
+        Write-Host "  Uninstalled, please reinstall it manually: $($record.Name)"
+        continue
+    }
     try {
         # The uninstaller usually deletes its Uninstall key - recreate it so the
         # backed-up values can be restored.

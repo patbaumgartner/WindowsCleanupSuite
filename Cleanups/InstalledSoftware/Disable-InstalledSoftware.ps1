@@ -16,6 +16,9 @@
 .PARAMETER WhatIf
     Preview mode - shows what would change without touching the system.
 
+.PARAMETER Level
+    Menu level (1-4, default 4). Entries whose manifest Level is higher are kept.
+
 .PARAMETER Quick
     Fast preview: enumerates the Uninstall keys once (single pass) instead of once per
     manifest entry, and skips the full provisioned-package scan.
@@ -25,7 +28,9 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [switch]$Quick
+    [switch]$Quick,
+    [ValidateRange(1, 4)]
+    [int]$Level = 4
 )
 
 if ($Quick -and -not $WhatIfPreference) {
@@ -66,7 +71,7 @@ function Get-SuiteUninstallIndex {
     return $idx
 }
 
-foreach ($entry in @($manifest.Win32Apps)) {
+foreach ($entry in @($manifest.Win32Apps | Where-Object { -not $_.Level -or [int]$_.Level -le $Level })) {
     if ($entry.Kept) { Write-Host "  Kept by user request: $(Get-SuiteEntryLabel -Entry $entry)"; continue }
 
     # Match installed apps FIRST (read-only, also in preview) so -WhatIf/-Quick report
@@ -77,6 +82,11 @@ foreach ($entry in @($manifest.Win32Apps)) {
     })) {
         if ($entry.Publisher -and $app.HasPublisher -and $app.Publisher -notlike $entry.Publisher) {
             Write-Host "  Publisher mismatch for '$($app.DisplayName)' ('$($app.Publisher)' vs '$($entry.Publisher)'), skipping"
+            continue
+        }
+        if (Test-SuiteIsProtected -Name $app.DisplayName -Manifest $manifest) {
+            Write-Host "  Skipped (Protected): $($app.DisplayName)"
+            $found = $true
             continue
         }
         if ($app.UninstallString) {
@@ -101,17 +111,18 @@ foreach ($entry in @($manifest.Win32Apps)) {
                     RegKeyPath = $app.RegKeyPath
                     Values = $values
                 }
-                New-SuiteBackupFile -BackupRoot $backupRoot -FileName "win32_$(Get-SuiteSafeFileName $displayName).json" -Record $record
+                New-SuiteBackupFile -BackupRoot $backupRoot -FileName "win32_$(Get-SuiteSafeFileName $displayName).json" -Record $record | Out-Null
                 try {
-                    $proc = Start-Process -FilePath cmd.exe -ArgumentList '/c', $app.UninstallString -Wait -PassThru -ErrorAction SilentlyContinue
+                    $proc = Start-Process -FilePath cmd.exe -ArgumentList '/c', $app.UninstallString -Wait -PassThru -ErrorAction Stop
                 } catch {
                     Write-Warning "  Could not start uninstaller for '$displayName': $($_.Exception.Message) (backup kept in $backupRoot)"
                     $proc = $null
                 }
                 $exitCode = if ($proc) { $proc.ExitCode } else { $null }
-                if ($null -eq $exitCode -or $exitCode -eq 0) {
+                # 1641/3010: success, restart required.
+                if ($null -ne $exitCode -and $exitCode -in @(0, 1641, 3010)) {
                     Write-Host "  Removed Win32 app: $displayName"
-                } else {
+                } elseif ($null -ne $exitCode) {
                     Write-Warning "  Uninstaller for '$displayName' exited with code $exitCode (failed or cancelled) - backup kept in $backupRoot"
                 }
                 $found = $true
@@ -126,28 +137,42 @@ foreach ($entry in @($manifest.Win32Apps)) {
 Write-Host 'Installed-software cleanup (UWP apps)'
 # -AllUsers / Remove-AppxPackage -AllUsers need elevation; stay at current-user scope otherwise.
 $canAllUsers = Test-SuiteIsAdmin
+$keptPatterns = @($manifest.UwpApps | Where-Object { $_.Kept } | ForEach-Object { Get-SuiteEntryLabel -Entry $_ })
+function Test-SuiteAppKept {
+    param([string]$Name)
+    foreach ($keptPattern in $keptPatterns) { if ($Name -like $keptPattern) { return $true } }
+    return (Test-SuiteIsProtected -Name $Name -Manifest $manifest)
+}
+
+# Enumerate once and match in memory. NonRemovable packages are part of Windows.
+$installed = @()
+try {
+    $installed = if ($canAllUsers) { @(Get-AppxPackage -AllUsers -ErrorAction Stop) } else { @(Get-AppxPackage -ErrorAction Stop) }
+} catch { Write-Warning "  Could not list Store apps: $($_.Exception.Message)" }
+$provisioned = @()
+if ($canAllUsers -and -not $Quick) {
+    # Get-AppxProvisionedPackage has no -AllUsers parameter.
+    try { $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop) } catch { Write-Host "  Provisioned-package scan skipped: $($_.Exception.Message)" }
+} elseif ($Quick) { Write-Host '  Provisioned-package scan skipped (-Quick)' }
+
+$scope = if ($canAllUsers) { 'all users' } else { 'current user' }
+$notInstalled = 0
+$handled = @{}
 foreach ($entry in @($manifest.UwpApps)) {
     $pattern = Get-SuiteEntryLabel -Entry $entry
     if ($entry.Kept) { Write-Host "  Kept by user request: $pattern"; continue }
-    $uwp = @()
-    try {
-        if ($canAllUsers) {
-            $uwp = @(Get-AppxPackage -AllUsers -Name $pattern -ErrorAction SilentlyContinue)
-        } else {
-            $uwp = @(Get-AppxPackage -Name $pattern -ErrorAction SilentlyContinue)
-        }
-    } catch { $uwp = @() }
-    if (-not $uwp.Count) {
-        Write-Host "  Not installed (skipped): $pattern"
+    $apps = @($installed | Where-Object { $_.Name -like $pattern -and -not $handled.ContainsKey([string]$_.PackageFullName) })
+    $images = @($provisioned | Where-Object { $_.DisplayName -like $pattern -and -not $handled.ContainsKey([string]$_.PackageName) })
+    if (-not $apps.Count -and -not $images.Count) { $notInstalled++; continue }
+    if ($entry.Level -and [int]$entry.Level -gt $Level) {
+        Write-Host "  Kept (removed from level $($entry.Level)): $($entry.Reason)"
         continue
     }
 
-    $scope = if ($canAllUsers) { 'all users' } else { 'current user' }
-    foreach ($app in $uwp) {
-        if (Test-SuiteIsProtected -Name $app.Name -Manifest $manifest) {
-            Write-Host "  Skipped (Protected): $($app.Name)"
-            continue
-        }
+    foreach ($app in $apps) {
+        $handled[[string]$app.PackageFullName] = $true
+        if (Test-SuiteAppKept -Name $app.Name) { Write-Host "  Skipped (Protected): $($app.Name)"; continue }
+        if ($app.NonRemovable) { Write-Host "  Skipped (part of Windows): $($app.Name)"; continue }
         # Remove-AppxPackage has no usable -WhatIf: gate explicitly so previews are read-only.
         if (-not $PSCmdlet.ShouldProcess($app.Name, "Remove UWP app ($scope)")) {
             Write-Host "  Would remove UWP app ($scope): $($app.Name)"
@@ -155,46 +180,36 @@ foreach ($entry in @($manifest.UwpApps)) {
         }
         New-SuiteBackupFile -BackupRoot $backupRoot -FileName "uwp_removed_$(Get-SuiteSafeFileName $app.Name).json" -Record @{
             Type = 'UwpRemoved'; Name = $app.Name; PackageFullName = $app.PackageFullName; Scope = $scope
-        }
-        # Some packages (e.g. Microsoft.GetHelp) throw a TERMINATING "Access is denied"
-        # even for admins - catch per app so one failure does not abort the whole run.
+        } | Out-Null
+        # Some packages throw "Access is denied" even for admins: one failure must not end the run.
         try {
-            if ($canAllUsers) {
-                Remove-AppxPackage -AllUsers -Package $app.PackageFullName -ErrorAction SilentlyContinue | Out-Null
-            } else {
-                Remove-AppxPackage -Package $app.PackageFullName -ErrorAction SilentlyContinue | Out-Null
-                Write-Host "  Note: current-user UWP removal is recorded but not auto-restorable - reinstall from the Microsoft Store if needed."
-            }
+            if ($canAllUsers) { Remove-AppxPackage -AllUsers -Package $app.PackageFullName -ErrorAction Stop | Out-Null }
+            else { Remove-AppxPackage -Package $app.PackageFullName -ErrorAction Stop | Out-Null }
             Write-Host "  Removed UWP app ($scope): $($app.Name)"
         } catch {
-            Write-Warning "  Could not remove UWP app $($app.Name): $($_.Exception.Message) (backup kept in $backupRoot)"
+            Write-Warning "  Could not remove UWP app $($app.Name): $($_.Exception.Message)"
         }
     }
 
-    # Provisioned packages (what Windows pre-installs) - only available elevated
-    if (-not $canAllUsers) { continue }
-    if ($Quick) { Write-Host "  Provisioned-package full scan skipped (-Quick): $pattern"; continue }
-    try {
-        # NOTE: Get-AppxProvisionedPackage has no -AllUsers parameter (breaks on PS 5.1),
-        # and Remove-AppxProvisionedPackage does not support -WhatIf - so the whole
-        # removal is ShouldProcess-gated to keep previews truly read-only.
-        foreach ($pkg in @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like $pattern })) {
-            if (-not $PSCmdlet.ShouldProcess($pkg.DisplayName, 'Remove provisioned app')) {
-                Write-Host "  Would remove provisioned app: $($pkg.DisplayName)"
-                continue
-            }
-            $record = @{ Type = 'UwpProvisioned'; DisplayName = $pkg.DisplayName; PackageName = $pkg.PackageName; PublisherId = $pkg.PublisherId; Architecture = $pkg.Architecture }
-            New-SuiteBackupFile -BackupRoot $backupRoot -FileName "uwp_$(Get-SuiteSafeFileName $pkg.DisplayName).json" -Record $record
-            try {
-                Remove-AppxProvisionedPackage -Online -PackageName $pkg.PackageName -ErrorAction Stop | Out-Null
-                Write-Host "  Removed provisioned app: $($pkg.DisplayName)"
-            } catch {
-                Write-Warning "  Could not remove provisioned app $($pkg.DisplayName): $($_.Exception.Message) (backup kept in $backupRoot)"
-            }
+    # Provisioned packages are what Windows installs for every new user.
+    foreach ($pkg in $images) {
+        $handled[[string]$pkg.PackageName] = $true
+        if (Test-SuiteAppKept -Name $pkg.DisplayName) { Write-Host "  Skipped (Protected): $($pkg.DisplayName)"; continue }
+        if (-not $PSCmdlet.ShouldProcess($pkg.DisplayName, 'Remove provisioned app')) {
+            Write-Host "  Would remove provisioned app: $($pkg.DisplayName)"
+            continue
         }
-    } catch {
-        Write-Host "  Provisioned-package scan skipped: $($_.Exception.Message)"
+        $record = @{ Type = 'UwpProvisioned'; DisplayName = $pkg.DisplayName; PackageName = $pkg.PackageName; PublisherId = $pkg.PublisherId; Architecture = $pkg.Architecture }
+        New-SuiteBackupFile -BackupRoot $backupRoot -FileName "uwp_$(Get-SuiteSafeFileName $pkg.DisplayName).json" -Record $record | Out-Null
+        try {
+            Remove-AppxProvisionedPackage -Online -PackageName $pkg.PackageName -ErrorAction Stop | Out-Null
+            Write-Host "  Removed provisioned app: $($pkg.DisplayName)"
+        } catch {
+            Write-Warning "  Could not remove provisioned app $($pkg.DisplayName): $($_.Exception.Message)"
+        }
     }
 }
+Write-Host "  Not installed: $notInstalled catalog app(s)"
+if (-not $canAllUsers) { Write-Host '  Note: run elevated to remove apps for all users. Removed apps can be reinstalled from the Microsoft Store.' }
 
 Write-Host "Done. Backups are in $backupRoot"
