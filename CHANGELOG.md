@@ -3,6 +3,50 @@
 All notable changes to WindowsCleanupSuite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.5.0] - Unreleased
+
+### Changed: please read before updating
+- **Levels 1 and 2 remove far fewer apps.** Mail, Media Player, Phone Link, Sticky Notes, To Do, Spotify, Netflix and similar apps are now removed from level 3 only.
+- **The DNS topic no longer resets the network stack.** That reset dropped the connection and static IP addresses; it now needs `-AllowRisky`. Receive-side scaling and TCP autotuning return to the Windows defaults instead of being switched off.
+- **The launcher installs to `%LOCALAPPDATA%\WindowsCleanupSuite`** instead of the temp folder, and copies existing backups and settings over.
+- **Scheduled runs use your account instead of SYSTEM**, because SYSTEM applied the per-user settings to the wrong profile. Register the task again with `-ScheduleDays`. Without saved preferences it now runs level 1, not level 4.
+- Battery-powered PCs keep their power plan and hibernation at levels 1 and 2.
+- Windows push notifications (`WpnService`) are only touched with `-AllowRisky`.
+
+### Added
+- Topics `Desktop` (Explorer, taskbar and Start) and `Gaming` (Game Bar capture). Both are off by default.
+- `Protect` list in the preferences: names the suite never touches.
+- `-Config` and `-ExportConfig` to reuse a setup, `-ShowAll` to list unchanged items.
+- Undo for a single area: `Restore-WCSBackup.ps1 -Cleanup <name>`.
+- `Tools\Measure-Teams.ps1` measures what Teams costs during a call and sets which GPU it uses.
+- VPN clients (now including FortiClient), sign-in services and the Intel and Dell updaters are protected in every cleanup and level.
+- A summary table after every run, and a log file for every apply.
+- The menu asks for administrator rights itself, can change level and topics without a restart, and can save your selection.
+- More ad and suggestion switches for Windows and Edge, Brave promotions, Copilot in Office, newer Recall policies, and recent inbox apps such as Dev Home.
+- Unit tests and separate smoke tests; all suites run in parallel on PowerShell 5.1 and 7.
+
+### Fixed
+- **The Maintenance topic could delete the suite and its backups** when it was installed in the temp folder, which was the launcher's default.
+- Startup entries that were enabled were reported as "Already disabled" and skipped.
+- Services the user had disabled were set back to Manual, and non-existing services got an empty registry key.
+- The Cisco Secure Client autostart entry was removed, and the fingerprint, smart card and Dell update services were changed.
+- Applying closed Microsoft Teams, even during a call.
+- Microsoft Teams was removed although it is on the keep list.
+- Restore lost value types (for example `REG_EXPAND_SZ`) and left empty registry keys behind.
+- One failing item stopped the rest of its cleanup, and some failures still ended with exit code 0.
+- Customer Experience Improvement Program and Autochk tasks were never found because of wrong task paths.
+- Visual effect, Recall and Delivery Optimization settings were written to places Windows does not read.
+- Every run with the power plan topic created another copy of the Ultimate Performance plan.
+- "No update available" from winget counted as a failure, and several package IDs in one call did not work.
+- Running the one-line launcher closed the PowerShell window on errors. An update that fails now keeps the previous version.
+- The topic menu ignored input such as `1 3`, and saved topics were not used in the menu.
+- Previews without administrator rights now show what an elevated run would change.
+
+### Security
+- The launcher stops when a release has a checksum that cannot be downloaded.
+- Release workflow inputs are no longer inserted into scripts; CI runs with read-only permissions.
+- The two machine inventories in `Audit\` were deleted. Machine inventories and personal settings are left out of release archives.
+
 ## [1.4.0] - 2026-12-29 - Safety hardening, precision safeguards, Launcher SHA-256 verification
 
 ### Added
