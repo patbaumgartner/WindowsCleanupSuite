@@ -6,7 +6,7 @@
 .DESCRIPTION
     Restores the registry values backed up by Enable-UltimatePerformancePlan.ps1
     (Set-WCSRegistryEntry records in Backups\PowerPlan) and switches the active
-    power plan back to the default Balanced plan.
+    power plan back to the one that was active before (Balanced for old backups).
 
 .PARAMETER WhatIf
     Preview mode - shows what would change without touching the system.
@@ -19,7 +19,6 @@ param()
 
 . (Join-Path $PSScriptRoot '..\..\Core\CleanupEngine.ps1')
 
-$manifest   = Get-SuiteManifest -CleanupName 'PowerPlan'
 $backupRoot = Get-SuiteBackupRoot -CleanupName 'PowerPlan'
 $isAdmin    = Test-SuiteIsAdmin
 
@@ -28,34 +27,7 @@ if (-not $isAdmin) {
 }
 
 # Restore registry values backed up by Enable-UltimatePerformancePlan.ps1.
-foreach ($record in @(Get-SuiteBackupRecords -BackupRoot $backupRoot | Where-Object { $_.Type -eq 'Registry' })) {
-    if (-not $record.Path -or -not $record.Name) { Write-Warning 'Malformed backup record'; continue }
-    if (-not $isAdmin -and $record.Path -like 'HKLM:*') { Write-Host "  Skipped (Admin): $($record.Path)\$($record.Name)"; continue }
-    if (-not $PSCmdlet.ShouldProcess("$($record.Path)\$($record.Name)", 'Restore previous value')) {
-        Write-Host "  Would restore: $($record.Path)\$($record.Name)"
-        continue
-    }
-
-    $targetExists = $false
-    if (Test-Path $record.Path) {
-        $targetExists = (@((Get-Item -Path $record.Path -ErrorAction SilentlyContinue).Property) -contains $record.Name)
-    }
-
-    try {
-        if ($record.OldExists) {
-            if (-not (Test-Path $record.Path)) { New-Item -Path $record.Path -Force | Out-Null }
-            Restore-WCSRegistryRecordValue -Record $record -ErrorAction Stop
-            Write-Host "  Restored: $($record.Path)\$($record.Name) = $($record.OldValue)"
-        } elseif ($targetExists) {
-            Remove-ItemProperty -Path $record.Path -Name $record.Name -ErrorAction Stop
-            Write-Host "  Removed (did not exist before): $($record.Path)\$($record.Name)"
-        } else {
-            Write-Host "  Skipped (already absent): $($record.Path)\$($record.Name)"
-        }
-    } catch {
-        Write-Error "  Failed: $($record.Path)\$($record.Name) - $($_.Exception.Message)"
-    }
-}
+Restore-SuiteRegistryRecords -BackupRoot $backupRoot -Preview:$WhatIfPreference
 
 # Deactivate Ultimate Performance: re-activate the scheme that was active BEFORE the
 # debloat (recorded in powerplan_state.json); fall back to Balanced for older backups.
@@ -75,6 +47,16 @@ if (Test-Path $powercfg) {
         else { Write-Warning "  powercfg -setactive $targetGuid failed with exit code $LASTEXITCODE" }
     } else {
         Write-Host "  Would activate power plan: $targetLabel"
+    }
+
+    # Remove the duplicated scheme the cleanup created (never the one in use).
+    if ($stateRecord -and $stateRecord.CreatedScheme -and [string]$stateRecord.CreatedScheme -ne $targetGuid) {
+        if ($PSCmdlet.ShouldProcess([string]$stateRecord.CreatedScheme, 'Delete the power plan created by the cleanup')) {
+            & $powercfg -delete ([string]$stateRecord.CreatedScheme) 2>$null | Out-Null
+            Write-Host "  Removed power plan created by the cleanup: $($stateRecord.CreatedScheme)"
+        } else {
+            Write-Host "  Would remove power plan created by the cleanup: $($stateRecord.CreatedScheme)"
+        }
     }
 
     # Restore the previous hibernation state (newer backups record it).
