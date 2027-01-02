@@ -22,16 +22,16 @@ $manifest = Get-SuiteManifest -CleanupName 'WindowsSpeedup'
 function Get-SuiteAuditServiceMatches {
     param([psobject]$Entry)
     if ($Entry.NamePattern) {
-        $matches = @(Get-SuiteCachedServices | Where-Object { $_.Name -like $Entry.NamePattern })
+        $found = @(Get-SuiteCachedServices | Where-Object { $_.Name -like $Entry.NamePattern })
     } else {
-        $matches = @(Get-SuiteCachedServices | Where-Object { $_.Name -eq $Entry.Name })
+        $found = @(Get-SuiteCachedServices | Where-Object { $_.Name -eq $Entry.Name })
     }
-    return $matches
+    return $found
 }
 
 function Get-SuiteAuditTaskMatches {
     param([psobject]$Entry)
-    $matches = @()
+    $found = @()
     if ($Entry.NamePattern) {
         $path = $null
         $pathIsPattern = $false
@@ -40,26 +40,26 @@ function Get-SuiteAuditTaskMatches {
         # PathPattern (e.g. '\SoftLanding\*\') is a WILDCARD - compare with -like,
         # otherwise every such task would be reported NotFound.
         $allTasks = @(Get-SuiteCachedTasks)
-        $matches = @($allTasks | Where-Object {
+        $found = @($allTasks | Where-Object {
             $_.TaskName -like $Entry.NamePattern -and
             (-not $path -or ($pathIsPattern -and $_.TaskPath -like $path) -or (-not $pathIsPattern -and $_.TaskPath -eq $path))
         })
     } else {
-        $matches = @(Get-SuiteCachedTasks | Where-Object { $_.TaskName -eq $Entry.Name -and $_.TaskPath -eq $Entry.Path })
+        $found = @(Get-SuiteCachedTasks | Where-Object { $_.TaskName -eq $Entry.Name -and $_.TaskPath -eq $Entry.Path })
     }
-    return $matches
+    return $found
 }
 
 Write-Host 'Post-Run Audit: Services'
 $serviceRows = @()
 foreach ($entry in @($manifest.Services)) {
     if (-not (Test-SuiteEntryApplies -Entry $entry -Profile $Profile)) { continue }
-    $matches = @(Get-SuiteAuditServiceMatches -Entry $entry)
-    if (-not $matches.Count) {
+    $found = @(Get-SuiteAuditServiceMatches -Entry $entry)
+    if (-not $found.Count) {
         $serviceRows += [pscustomobject]@{ Name = Get-SuiteEntryLabel -Entry $entry; Status = 'NotFound'; StartType = '-'; Expectation = 'NotFound' }
         continue
     }
-    foreach ($svc in $matches) {
+    foreach ($svc in $found) {
         if (Test-SuiteIsProtected -Name $svc.Name -Manifest $manifest) {
             $expectation = 'Kept (protected)'
         } elseif ($svc.StartType -eq 'Manual' -or $svc.Status -eq 'Stopped') {
@@ -76,13 +76,13 @@ Write-Host 'Post-Run Audit: Tasks'
 $taskRows = @()
 foreach ($entry in @($manifest.Tasks)) {
     if (-not (Test-SuiteEntryApplies -Entry $entry -Profile $Profile)) { continue }
-    $matches = @(Get-SuiteAuditTaskMatches -Entry $entry)
-    if (-not $matches.Count) {
+    $found = @(Get-SuiteAuditTaskMatches -Entry $entry)
+    if (-not $found.Count) {
         $taskRows += [pscustomobject]@{ TaskName = Get-SuiteEntryLabel -Entry $entry; State = 'NotFound'; Enabled = $null; Expectation = 'NotFound' }
         continue
     }
-    foreach ($task in $matches) {
-        if (Test-SuiteIsProtected -Name $task.TaskName -Manifest $manifest) {
+    foreach ($task in $found) {
+        if (Test-SuiteTaskProtected -TaskPath $task.TaskPath -TaskName $task.TaskName -Manifest $manifest) {
             $expectation = 'Kept (protected)'
         } elseif ($task.State -eq 'Disabled') {
             $expectation = 'Disabled (targeted)'

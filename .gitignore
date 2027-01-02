@@ -4,3 +4,6 @@ Logs/
 *.zip
 Config/UserPreferences.json
 Backups/
+
+# Inventories written by the audit scripts describe one specific machine.
+Audit/*.csv
