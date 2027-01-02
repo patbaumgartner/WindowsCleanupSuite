@@ -1,50 +1,64 @@
-# Temp-and-junk-files cleanup manifest - Chainski WindowsCleanerUtility + Marvin700 Windows Cleanup/Extended Cleanup.
+# Temp-and-junk-files cleanup manifest.
+#
+# Path       environment variables (%TEMP%) and wildcards are expanded.
+# MinAgeHours only items untouched for this long are deleted (installers in progress).
+# Level      lowest menu level that cleans the folder (1 when missing).
+#
+# Deliberately not cleaned: the Recycle Bin, Downloads, browser history and cookies, the
+# PowerShell history, and %PROGRAMDATA%\Package Cache (needed to repair and uninstall apps).
 @{
     Project = 'WindowsCleanupSuite'
     Cleanup = 'TempAndJunkFiles'
-    Description = 'Deletes temporary files, log files, event logs, prefetch, crash dumps, PowerShellReadLine cache, Chrome/Edge/Firefox profile caches, NVIDIA shader caches and other junk (Chainski WindowsCleanerUtility + Marvin700 Windows Cleanup).'
+    Description = 'Deletes temporary files, crash dumps, and browser, shader and thumbnail caches. Level 3 and up also clears prefetch, setup logs and the event logs.'
     ProtectedPatterns = @('*DSA*', '*Driver*Support*')
 
     Directories = @(
-        'C:\Windows\Temp',
-        'C:\Windows\Minidump',
-        'C:\Windows\Prefetch',
-        'C:\Windows\SoftwareDistribution\Download',
-        'C:\Windows\System32\LogFiles',
-        'C:\Windows\Logs\CBS\CbsPersist',
-        'C:\Windows\Logs\MoSetup',
-        'C:\Windows\Panther',
-        '%LOCALAPPDATA%\Microsoft\Windows\Caches',
-        '%LOCALAPPDATA%\Microsoft\Windows\WebCache',
-        '%LOCALAPPDATA%\Microsoft\Windows\INetCache',
-        '%LOCALAPPDATA%\Microsoft\Windows\Explorer',
-        '%LOCALAPPDATA%\CrashDumps',
-        '%LOCALAPPDATA%\NVIDIA\DXCache',
-        '%LOCALAPPDATA%\NVIDIA\GLCache',
-        '%APPDATA%\..\locallow\Intel\ShaderCache',
-        '%SYSTEMDRIVE%\AMD',
-        '%SYSTEMDRIVE%\NVIDIA',
-        '%SYSTEMDRIVE%\INTEL',
-        # NOTE: '%PROGRAMDATA%\Package Cache' is deliberately NOT cleaned - it holds
-        # installer payloads required to repair/update/uninstall installed products.
-        '%PROGRAMDATA%\Microsoft\Windows\WER\Temp',
-        '%LOCALAPPDATA%\Microsoft\Windows\PowerShell\PSReadLine',
-        # --- 2025 additions (Chainski WindowsCleanerUtility + Marvin700 extras) ---
-        '%LOCALAPPDATA%\Temp',
-        '%LOCALAPPDATA%\Google\Chrome\User Data\Default\Cache',
-        '%LOCALAPPDATA%\Google\Chrome\User Data\Default\Code Cache',
-        '%LOCALAPPDATA%\Google\Chrome\User Data\Default\GPUCache',
-        '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Cache',
-        '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Code Cache',
-        '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\GPUCache',
-        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\cache2',
-        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\startupCache',
-        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\thumbnails',
-        '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\jumpListCache',
-        '%APPDATA%\..\locallow\NVIDIA\DXCache'
+        @{ Path = '%TEMP%';                       MinAgeHours = 24 },
+        @{ Path = '%LOCALAPPDATA%\Temp';          MinAgeHours = 24 },
+        @{ Path = '%SYSTEMROOT%\Temp';            MinAgeHours = 24 },
+        @{ Path = '%SYSTEMROOT%\Minidump' },
+        @{ Path = '%SYSTEMROOT%\SoftwareDistribution\Download'; MinAgeHours = 24 },
+        @{ Path = '%PROGRAMDATA%\Microsoft\Windows\WER\Temp' },
+        @{ Path = '%LOCALAPPDATA%\CrashDumps' },
+        @{ Path = '%LOCALAPPDATA%\Microsoft\Windows\INetCache' },
+        @{ Path = '%LOCALAPPDATA%\D3DSCache' },
+        @{ Path = '%LOCALAPPDATA%\NVIDIA\DXCache' },
+        @{ Path = '%LOCALAPPDATA%\NVIDIA\GLCache' },
+        @{ Path = '%USERPROFILE%\AppData\LocalLow\NVIDIA\DXCache' },
+        @{ Path = '%USERPROFILE%\AppData\LocalLow\Intel\ShaderCache' },
+        @{ Path = '%LOCALAPPDATA%\Google\Chrome\User Data\*\Cache' },
+        @{ Path = '%LOCALAPPDATA%\Google\Chrome\User Data\*\Code Cache' },
+        @{ Path = '%LOCALAPPDATA%\Google\Chrome\User Data\*\GPUCache' },
+        @{ Path = '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Cache' },
+        @{ Path = '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Code Cache' },
+        @{ Path = '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\GPUCache' },
+        @{ Path = '%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Cache' },
+        @{ Path = '%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Code Cache' },
+        @{ Path = '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\cache2' },
+        @{ Path = '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\startupCache' },
+        @{ Path = '%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\thumbnails' },
+
+        # Useful for troubleshooting, or rebuilt by Windows at a cost: aggressive levels only.
+        @{ Path = '%LOCALAPPDATA%\Microsoft\Windows\Explorer'; Level = 3 },
+        @{ Path = '%SYSTEMROOT%\Prefetch';            Level = 3 },
+        @{ Path = '%SYSTEMROOT%\Logs\MoSetup';        Level = 3 },
+        @{ Path = '%SYSTEMROOT%\Panther';             Level = 3 },
+        @{ Path = '%SYSTEMDRIVE%\AMD';                Level = 3 },
+        @{ Path = '%SYSTEMDRIVE%\NVIDIA';             Level = 3 }
     )
-    FilePatterns = @('*.tmp', '*.log', '*.old', '*.trace', '*.bak', 'memory.dmp')
-    ClearEventLogs = $true
-    # Default Disk Cleanup preset (cleanmgr /sagerun:5), backups optional but enabled by default
-    DiskCleanupSagerun = 5
+
+    ClearEventLogs = @{ Level = 3 }
+
+    # Handlers that are ticked for "cleanmgr /sagerun:5". Never the Recycle Bin,
+    # Downloads or previous Windows installations.
+    DiskCleanup = @{
+        SageRun  = 5
+        Timeout  = 600
+        Handlers = @(
+            'Active Setup Temp Folders', 'D3D Shader Cache', 'Delivery Optimization Files',
+            'Downloaded Program Files', 'Internet Cache Files', 'Setup Log Files',
+            'System error memory dump files', 'System error minidump files',
+            'Temporary Setup Files', 'Update Cleanup', 'Windows Error Reporting Files'
+        )
+    }
 }
