@@ -4,7 +4,7 @@
     Disables OneDrive auto-start and background sync service.
 
 .DESCRIPTION
-    Data-driven from Cleanups\OneDrive\OneDrive.psd1:
+    Data-driven from Cleanups\OneDrive\Manifest.psd1:
       - RemoveFromRun: removes the OneDrive entry from HKCU\...\Run (backed up).
       - SetService:    sets the named service to the given startup type (backed up).
 
@@ -24,7 +24,6 @@ param()
 
 $manifest   = Get-SuiteManifest -CleanupName 'OneDrive'
 $backupRoot = Get-SuiteBackupRoot -CleanupName 'OneDrive'
-$isAdmin    = Test-SuiteIsAdmin
 
 foreach ($entry in @($manifest.Entries)) {
     switch ($entry.Action) {
@@ -50,7 +49,7 @@ foreach ($entry in @($manifest.Entries)) {
                 $value = (Get-ItemProperty -Path $entry.Path -Name $entry.Name -ErrorAction SilentlyContinue).($entry.Name)
                 New-SuiteBackupFile -BackupRoot $backupRoot -FileName "run_$(Get-SuiteSafeFileName $entry.Name).txt" -Record @{
                     Type = 'RunEntry'; Path = $entry.Path; Name = $entry.Name; Value = [string]$value; Reason = $entry.Reason
-                }
+                } | Out-Null
                 try {
                     Remove-ItemProperty -Path $entry.Path -Name $entry.Name -ErrorAction Stop
                     Write-Host "  [od]      Removed Run entry: $($entry.Name)"
@@ -63,7 +62,7 @@ foreach ($entry in @($manifest.Entries)) {
                     Type = 'StartupApprovedFlag'; Path = $flagPath; Name = $entry.Name
                     ValueBase64 = if ($null -eq $flag) { '' } else { [Convert]::ToBase64String($flag) }
                     Existed = ($null -ne $flag); Reason = $entry.Reason
-                }
+                } | Out-Null
                 try {
                     if (-not (Test-Path $flagPath)) { New-Item -Path $flagPath -Force | Out-Null }
                     Set-ItemProperty -Path $flagPath -Name $entry.Name -Value (New-WCSStartupDisabledFlag -Existing $flag) -Type Binary -ErrorAction Stop
@@ -74,41 +73,7 @@ foreach ($entry in @($manifest.Entries)) {
             }
         }
         'SetService' {
-            if (-not $isAdmin -and -not $WhatIfPreference) {
-                Write-Warning "  [od]      Skipped (requires Administrator): $($entry.Name)"
-                continue
-            }
-            $obj = Get-Service -Name $entry.Name -ErrorAction SilentlyContinue
-            if (-not $obj) {
-                Write-Host "  [od]      No match: $($entry.Name) - $($entry.Reason)"
-                continue
-            }
-            $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($entry.Name)"
-            $start = $null
-            try { $start = (Get-ItemProperty -Path $regPath -Name 'Start' -ErrorAction Stop).Start } catch { $start = $null }
-            if ($null -ne $start -and [int]$start -eq 3) {
-                Write-Host "  [od]      Already Manual: $($entry.Name)"
-                continue
-            }
-            if (-not $PSCmdlet.ShouldProcess($entry.Name, "Set start type to $($entry.StartupType) - $($entry.Reason)")) {
-                Write-Host "  [od]      Would set: $($entry.Name) -> $($entry.StartupType)"
-                continue
-            }
-            New-SuiteBackupFile -BackupRoot $backupRoot -FileName "svc_$($entry.Name).txt" -Record @{
-                Type = 'Service'; Name = $entry.Name; StartType = [int]$start; Reason = $entry.Reason
-            }
-            try {
-                Set-Service -Name $entry.Name -StartupType $entry.StartupType -ErrorAction Stop
-                Write-Host "  [od]      Set: $($entry.Name) -> $($entry.StartupType)"
-            } catch {
-                try {
-                    $v = switch ($entry.StartupType) { 'Automatic' { 2 } 'Disabled' { 4 } default { 3 } }
-                    Set-ItemProperty -Path $regPath -Name 'Start' -Value $v -Type DWord -ErrorAction Stop
-                    Write-Host "  [od]      Set (registry): $($entry.Name) -> $v"
-                } catch {
-                    Write-Warning "  [od]      Failed: $($entry.Name) - $($_.Exception.Message)"
-                }
-            }
+            Invoke-SuiteServiceEntry -Entry $entry -Manifest $manifest -BackupRoot $backupRoot -Mode $entry.StartupType -Preview:$WhatIfPreference
         }
         default {
             Write-Warning "  [od]      Unknown action '$($entry.Action)' - $($entry.Name)"
