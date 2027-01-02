@@ -23,28 +23,28 @@ function Get-WCSLevelDefinitions {
             Level       = 1
             Profile     = 'Balanced'
             Label       = 'Safe (Recommended)'
-            Description = 'Balanced defaults: services, tasks, startup apps, privacy, updates, DNS, power plan, maintenance'
+            Description = 'Startup apps, services, telemetry, ads and temp files. Only promotional apps are removed.'
         }
         @{
             Key         = 'Balanced'
             Level       = 2
             Profile     = 'Balanced'
             Label       = 'Balanced'
-            Description = 'Safe + AI Features, OneDrive and Visual Effects topics enabled'
+            Description = 'Safe, plus Copilot/Recall and the other AI features off, and OneDrive autostart off.'
         }
         @{
             Key         = 'Aggressive'
             Level       = 3
             Profile     = 'Maximum'
             Label       = 'Aggressive'
-            Description = 'Maximum profile: more services set to Manual/Disabled, extra AI/OneDrive features'
+            Description = 'More services on demand, and inbox apps such as Mail, Media Player and Phone Link removed.'
         }
         @{
             Key         = 'Extreme'
             Level       = 4
             Profile     = 'Maximum'
             Label       = 'Extreme'
-            Description = 'Maximum + ExtremeExtras (push, Store broker, SMS routing fully disabled)'
+            Description = 'Aggressive, plus the App Readiness, Store broker and SMS routing services disabled.'
         }
     )
 }
@@ -56,84 +56,98 @@ function Get-WCSTopicDefinitions {
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\StartupBloat\Disable-StartupBloat.ps1', 'Cleanups\WindowsSpeedup\Disable-ServicesAndTasks.ps1', 'Cleanups\InstalledSoftware\Disable-InstalledSoftware.ps1')
-            Description = 'Disables nonessential services, scheduled tasks, startup apps and installed bloatware (also visual effects).'
+            Description = 'Startup apps, background services, scheduled tasks, animations and preinstalled apps.'
         },
         @{
             Topic       = 'PrivacySettings'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\PrivacySettings\Disable-PrivacySettings.ps1')
-            Description = 'Privacy & telemetry: advertising ID, tailored experiences, personalization toggles.'
+            Description = 'Personalization switches: tailored experiences, typing data, activity feed.'
         },
         @{
             Topic       = 'AI'
             MinLevel    = 2
             DefaultOn   = @{ Safe = $false; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\WindowsAI\Disable-WindowsAI.ps1')
-            Description = 'Disables Copilot/Recall/Click-to-Do, WSAIFabricSvc and AI policies (Edge/Chrome/Paint/Notepad).'
+            Description = 'Copilot, Recall, Click to Do and the AI features in Edge, Office, Paint and Notepad off.'
         },
         @{
             Topic       = 'OneDrive'
             MinLevel    = 2
             DefaultOn   = @{ Safe = $false; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\OneDrive\Disable-OneDrive.ps1')
-            Description = 'Disables OneDrive auto-start and the sync service (files stay on disk).'
+            Description = 'OneDrive no longer starts with Windows (your files stay where they are).'
+        },
+        @{
+            Topic       = 'Desktop'
+            MinLevel    = 1
+            DefaultOn   = @{ Safe = $false; Balanced = $false; Aggressive = $false; Extreme = $false }
+            Cleanups    = @('Cleanups\DesktopTweaks\Set-DesktopTweaks.ps1')
+            Description = 'Explorer and taskbar: file extensions, End task, no promotions in Start (opt-in).'
+        },
+        @{
+            Topic       = 'Gaming'
+            MinLevel    = 1
+            DefaultOn   = @{ Safe = $false; Balanced = $false; Aggressive = $false; Extreme = $false }
+            Cleanups    = @('Cleanups\Gaming\Disable-GameCapture.ps1')
+            Description = 'Game Bar capture and background recording off (opt-in).'
         },
         @{
             Topic       = 'ExtremeExtras'
             MinLevel    = 4
             DefaultOn   = @{ Safe = $false; Balanced = $false; Aggressive = $false; Extreme = $true }
             Cleanups    = @('Cleanups\ExtremeExtras\Disable-ExtremeExtras.ps1')
-            Description = 'Fully disables push notifications, Store broker, SMS routing (Level 4 only).'
+            Description = 'App Readiness, Store broker and SMS routing services off (level 4). Notifications keep working.'
         },
         @{
             Topic       = 'Maintenance'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\TempAndJunkFiles\Disable-TempAndJunkFiles.ps1')
-            Description = 'Deletes temp/junk files, caches, prefetch, event logs; runs Disk Cleanup + defrag.'
+            Description = 'Temp files and caches, Disk Cleanup, drive optimization (level 3+: prefetch, event logs).'
         },
         @{
             Topic       = 'DNS'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\DNSReset\Disable-DNSReset.ps1')
-            Description = 'DNS flush + IP stack reset + TCP autotuning/RSS tuning.'
+            Description = 'DNS cache flush and default TCP settings (full network reset only with -AllowRisky).'
         },
         @{
             Topic       = 'WindowsUpdates'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\WindowsUpdates\Disable-WindowsUpdates.ps1')
-            Description = 'WU service to Manual, auto-restart off, drivers excluded, DO off.'
+            Description = 'No surprise restarts, no driver updates, no upload to other PCs. Updates keep working.'
         },
         @{
             Topic       = 'Privacy'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\Privacy\Disable-Privacy.ps1')
-            Description = 'Privacy (Raphire-style policies): telemetry=0, advertising ID, activity history, CEIP, consumer content, suggestions (Risky items need -AllowRisky).'
+            Description = 'Telemetry, advertising ID, ads and suggestions in Start, Settings and Explorer off.'
         },
         @{
             Topic       = 'Browsers'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\Browsers\Disable-Browsers.ps1')
-            Description = 'Browser background modes off (Edge/Chrome/Firefox), disable Edge Startup Boost, Firefox Pocket.'
+            Description = 'Edge, Chrome, Firefox and Brave: background mode, ads and promotions off.'
         },
         @{
             Topic       = 'Network'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\Network\Disable-Network.ps1')
-            Description = 'Network chatter: LLMNR off, Delivery Optimization Manual + policy, static DNS (Risky).'
+            Description = 'LLMNR and Delivery Optimization off (static DNS only with -AllowRisky).'
         },
         @{
             Topic       = 'PowerPlan'
             MinLevel    = 1
             DefaultOn   = @{ Safe = $true; Balanced = $true; Aggressive = $true; Extreme = $true }
             Cleanups    = @('Cleanups\PowerPlan\Enable-UltimatePerformancePlan.ps1')
-            Description = 'Ultimate Performance power plan active + hibernate off.'
+            Description = 'Ultimate Performance plan, hibernation off (laptops: level 3+ only).'
         }
     )
 }
