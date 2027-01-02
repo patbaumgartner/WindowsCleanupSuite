@@ -20,33 +20,31 @@
     It extracts the zip and runs the extracted menu, so you always get the
     latest published version (and can re-run the launcher to update later).
 
-    Integrity: if the source ships a '<zip>.SHA256' checksum file (release
-    assets do, see Tools\New-WCSZip.ps1), the downloaded zip is verified
-    against it - a hash MISMATCH aborts before anything is extracted or run;
-    a missing/unreachable checksum file only warns (proxy-friendly).
+    Updating: the new version is downloaded, verified and unpacked next to the old one
+    first. Only then are the program files replaced; Backups, Config and Logs stay where
+    they are. When anything fails, the previous version is put back.
+
+    Integrity: release downloads are checked against the SHA-256 file of the release. A
+    mismatch, or a checksum that exists but cannot be downloaded, stops the launcher.
 
 .PARAMETER ZipUrl
-    Override the zip URL (for testing/forks; also skips the GitHub-API lookup).
+    Use this zip (URL or local file) instead of the latest release.
 
 .PARAMETER Branch
-    Branch used for the source-archive fallback when no GitHub release exists
-    (default: main, the repo's default branch).
+    Branch for the source-archive fallback when no GitHub release exists (default: main).
 
 .PARAMETER InstallDir
-    Directory to extract to (default: %TEMP%\WindowsCleanupSuite).
+    Install folder (default: %LOCALAPPDATA%\WindowsCleanupSuite). A folder that contains
+    something other than this suite is never touched.
 
 .PARAMETER Launch
-    Launch the interactive menu after extraction (default: $true). Pass -Launch:$false
-    to extract only and print the menu path.
+    Start the menu afterwards (default). -Launch:$false only installs or updates.
 
 .PARAMETER WhatIf
-    Preview the steps (URL, extract dir, menu path) without downloading or running.
+    Show what would be done, without downloading or changing anything.
 
 .PARAMETER SkipHashCheck
-    Skip SHA-256 integrity verification of the downloaded zip. By default the
-    launcher downloads <zip>.SHA256 from the same location and aborts on mismatch.
-    Use this to disable the check entirely (useful for testing or air-gapped
-    environments where the checksum file is unavailable).
+    Do not verify the SHA-256 checksum.
 
 .EXAMPLE
     irm https://raw.githubusercontent.com/patbaumgartner/WindowsCleanupSuite/main/Launcher.ps1 | iex
@@ -63,202 +61,171 @@ param(
     [switch]$SkipHashCheck
 )
 
-# owner/repo for the GitHub API (NOT a full URL - the API path is /repos/{owner}/{repo})
-$Repo    = 'patbaumgartner/WindowsCleanupSuite'
-$RepoUrl = "https://github.com/$Repo"
+function Install-WCSSuite {
+    <# Puts the unpacked suite in $Source into $Target; keeps user data, rolls back on failure. #>
+    param([string]$Source, [string]$Target)
 
-# PS 5.1 on older Windows defaults to TLS 1.0/1.1 which GitHub rejects; force TLS 1.2+.
-try {
-    if ([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) { }
-    else { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
-} catch { }
+    $keep = @('Backups', 'Config', 'Logs')
+    if (Test-Path -LiteralPath $Target) {
+        $content = @(Get-ChildItem -LiteralPath $Target -Force | Where-Object { $keep -notcontains $_.Name })
+        $isSuite = (Test-Path -LiteralPath (Join-Path $Target 'Core\CleanupEngine.ps1')) -or (Test-Path -LiteralPath (Join-Path $Target 'Runners\Run-Menu.ps1'))
+        if ($content.Count -and -not $isSuite) { throw "'$Target' contains other files. Choose an empty folder with -InstallDir." }
+    } else { New-Item -ItemType Directory -Path $Target -Force -ErrorAction Stop | Out-Null }
 
-# --- Dry run (before any network/download) -----------------------------------------
-if ($WhatIf) {
-    Write-Host 'Launcher (dry run):' -ForegroundColor Cyan
-    if ($ZipUrl) { Write-Host "  Zip: $ZipUrl" }
-    else {
-        Write-Host "  Would query GitHub API for the latest release zip of $Repo"
-        Write-Host "  Fallback (no release yet): branch archive $Branch -> https://codeload.github.com/$Repo/zip/refs/heads/$Branch"
-    }
-    if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP 'WindowsCleanupSuite' }
-    Write-Host "  Extract to: $InstallDir"
-    if ($Launch) { Write-Host '  Launch menu: Run-Menu.ps1 (located recursively in the extracted suite)' }
-    exit 0
-}
-
-function ConvertTo-WCSSafeFileName {
-    <# Local archive filename: strip URL query/fragment and filename-invalid chars
-       (a branch like 'feature/cleanup' or a signed URL would otherwise break the path). #>
-    param([string]$Name)
-    $n = ($Name -split '[?#]')[0]
-    $n = Split-Path -Path ($n -replace '/', '\') -Leaf
-    $n = $n -replace '[\\/:*?"<>|]', '_'
-    if ([string]::IsNullOrWhiteSpace($n)) { $n = 'WindowsCleanupSuite.zip' }
-    return $n
-}
-
-# --- Resolve the zip ------------------------------------------------------------
-$zip = $null
-if ($ZipUrl) {
-    $zip = [pscustomobject]@{ Url = $ZipUrl; Name = (ConvertTo-WCSSafeFileName $ZipUrl); Source = '-ZipUrl override' }
-} else {
-    $latest = $null
+    $new = @(Get-ChildItem -LiteralPath $Source -Force | Where-Object { $keep -notcontains $_.Name })
+    $known = @('Audit', 'Cleanups', 'Core', 'Runners', 'Tests', 'Tools') + @($new | ForEach-Object { $_.Name }) | Select-Object -Unique
+    $previous = Join-Path $Target ('.previous-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $previous -Force -ErrorAction Stop | Out-Null
+    $moved = @()
     try {
-        $release = Invoke-WebRequest -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 | ConvertFrom-Json
-        $asset = @($release.assets | Where-Object { $_.Name -like 'WindowsCleanupSuite-*.zip' }) | Select-Object -First 1
-        if ($asset) { $latest = [pscustomobject]@{ Url = $asset.browser_download_url; Name = $asset.Name; Source = "release $($release.tag_name)" } }
-    } catch { $latest = $null }
-
-    if (-not $latest) {
-        # No published release (yet): fall back to the branch source archive so the
-        # one-liner works even before the first vX.Y.Z tag.
-        $latest = [pscustomobject]@{
-            Url    = "https://codeload.github.com/$Repo/zip/refs/heads/$Branch"
-            Name   = (ConvertTo-WCSSafeFileName "WindowsCleanupSuite-$Branch.zip")
-            Source = "branch '$Branch' source archive (no release published yet)"
+        foreach ($name in $known) {
+            $old = Join-Path $Target $name
+            if (-not (Test-Path -LiteralPath $old)) { continue }
+            Move-Item -LiteralPath $old -Destination (Join-Path $previous $name) -ErrorAction Stop
+            $moved += $name
         }
-        Write-Host "No release zip found on GitHub - falling back to $($latest.Source)" -ForegroundColor Yellow
-    }
-    $zip = $latest
-}
-Write-Host "Source: $($zip.Source)"
-
-$zipFile = Join-Path $env:TEMP $zip.Name
-
-# --- Download + extract ------------------------------------------------------------
-if (Test-Path $zipFile) { Remove-Item -Path $zipFile -Force -ErrorAction SilentlyContinue }
-Write-Host "Downloading: $($zip.Url)"
-try {
-    Invoke-WebRequest -Uri $zip.Url -OutFile $zipFile -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
-} catch {
-    Write-Error "Failed to download $($zip.Url): $($_.Exception.Message)"
-    exit 1
-}
-if (-not (Test-Path $zipFile)) { Write-Error "Download failed (no file at $zipFile)"; exit 1 }
-
-# --- Integrity check (SHA-256) --------------------------------------------------------
-# Skipped entirely with -SkipHashCheck. The .SHA256 file lives next to the zip (same
-# release asset naming), so it only exists for release downloads.
-if (-not $SkipHashCheck) {
-    $sha256Url = "$($zip.Url).SHA256"
-    Write-Host "Downloading checksum: $sha256Url" -ForegroundColor DarkGray
-    $sha256File = Join-Path $env:TEMP 'WindowsCleanupSuite.zip.SHA256'
-    $sha256Ok  = $false
-    try {
-        # PS 5.1 Invoke-WebRequest does not support -SkipHttpErrorCheck; we rely on
-        # -ErrorAction Stop + catch to abort cleanly on HTTP 4xx/5xx (the checksum file
-        # may simply be absent behind some corporate proxies - not a hard failure).
-        Invoke-WebRequest -Uri $sha256Url -OutFile $sha256File -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-        if (Test-Path $sha256File) {
-            $sha256Content = (Get-Content -Path $sha256File -Raw -ErrorAction SilentlyContinue) -replace '\r\n|\n|\r', ''
-            # File may be "<hexhash>  <filename>" or just "<hexhash>" - the first
-            # 64 chars are always the hash, so take a clean substring for the compare.
-            if ($sha256Content -match '^[a-fA-F0-9]{64}') {
-                $expectedHash = $sha256Content.Substring(0, 64).ToUpperInvariant()
-                $actualHash  = (Get-FileHash -Path $zipFile -Algorithm SHA256 -ErrorAction Stop).Hash.ToUpperInvariant()
-                $sha256Ok = $expectedHash -eq $actualHash
-                if (-not $sha256Ok) {
-                    Remove-Item -Path $sha256File -Force -ErrorAction SilentlyContinue
-                    Write-Host ''
-                    Write-Host "SHA-256 MISMATCH - integrity check failed:" -ForegroundColor Red
-                    Write-Host "  Expected: $expectedHash" -ForegroundColor Red
-                    Write-Host "  Actual:   $actualHash" -ForegroundColor Red
-                    Write-Host '  Downloaded file has been discarded. Aborting.' -ForegroundColor Red
-                    exit 1
-                }
-            } else {
-                Write-Host "  Checksum file was retrieved but its format was unexpected - skipping verification." -ForegroundColor Yellow
-            }
-        }
-        Remove-Item -Path $sha256File -Force -ErrorAction SilentlyContinue
+        foreach ($item in $new) { Copy-Item -LiteralPath $item.FullName -Destination $Target -Recurse -Force -ErrorAction Stop }
     } catch {
-        # Missing/unreachable .SHA256 file is non-fatal (proxy/rate-limit/old-release).
-        Write-Host "  Could not retrieve SHA-256 checksum file ($sha256Url)" -ForegroundColor Yellow
-        Write-Host '  PROCEEDING WITHOUT INTEGRITY CHECK.' -ForegroundColor Yellow
+        $reason = $_.Exception.Message
+        $stuck = @()
+        foreach ($name in $moved) {
+            $current = Join-Path $Target $name
+            try {
+                if (Test-Path -LiteralPath $current) { Remove-Item -LiteralPath $current -Recurse -Force -ErrorAction Stop }
+                Move-Item -LiteralPath (Join-Path $previous $name) -Destination $current -ErrorAction Stop
+            } catch { $stuck += $name }
+        }
+        if ($stuck.Count) { throw "Update failed: $reason. These folders of the previous version are still in '$previous': $($stuck -join ', ')" }
+        Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue
+        throw "Update failed, the previous version was kept: $reason (is the suite still open?)"
     }
+    # Inventories written by the audit scripts belong to the user as well.
+    foreach ($csv in @(Get-ChildItem -Path (Join-Path $previous 'Audit') -Filter '*.csv' -File -ErrorAction SilentlyContinue)) {
+        $copy = Join-Path $Target "Audit\$($csv.Name)"
+        if (-not (Test-Path -LiteralPath $copy)) { Copy-Item -LiteralPath $csv.FullName -Destination $copy -ErrorAction SilentlyContinue }
+    }
+    Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP 'WindowsCleanupSuite' }
-Write-Host "Extracting to: $InstallDir"
-# Wipe any previous extraction so stale files from an older release can never
-# mix into the new one ("Missing script" warnings) - but ONLY a directory that
-# really is a previous suite extraction (never an arbitrary caller-supplied dir),
-# and never the user's Backups/Config/Logs: those are moved aside first and
-# migrated into the fresh extraction below. Removal can fail on locked files;
-# fall back to a fresh timestamped directory instead of merging.
-$preserveDir = $null
-if (Test-Path $InstallDir) {
-    $isSuiteDir = (Test-Path (Join-Path $InstallDir 'Runners\Run-Menu.ps1')) -or (Test-Path (Join-Path $InstallDir 'Cleanups'))
-    $preserve = @('Backups', 'Config', 'Logs') | Where-Object { Test-Path (Join-Path $InstallDir $_) }
-    if (-not $isSuiteDir -and -not $preserve) {
-        $InstallDir = Join-Path $env:TEMP ("WindowsCleanupSuite-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        Write-Host "  Existing dir is not a suite installation - leaving it untouched, using: $InstallDir" -ForegroundColor Yellow
-    } else {
-        if ($preserve) {
-            $preserveDir = Join-Path $env:TEMP ("wcs-preserve-" + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $preserveDir -Force | Out-Null
-            foreach ($p in $preserve) {
-                Move-Item -Path (Join-Path $InstallDir $p) -Destination (Join-Path $preserveDir $p) -Force -ErrorAction SilentlyContinue
+function Invoke-WCSLauncher {
+    <# Returns the exit code. #>
+    param([string]$ZipUrl, [string]$Branch, [string]$InstallDir, [bool]$Launch, [bool]$DryRun, [bool]$SkipHashCheck)
+
+    # The progress bar makes downloads in Windows PowerShell 5.1 many times slower.
+    $ProgressPreference = 'SilentlyContinue'
+    $repo = 'patbaumgartner/WindowsCleanupSuite'
+    $legacyDir = Join-Path $env:TEMP 'WindowsCleanupSuite'
+    $isDefaultDir = -not $InstallDir
+    if ($isDefaultDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'WindowsCleanupSuite' }
+    $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
+    $branchUrl = "https://codeload.github.com/$repo/zip/refs/heads/$Branch"
+
+    if ($DryRun) {
+        Write-Host 'Launcher (dry run):' -ForegroundColor Cyan
+        if ($ZipUrl) { Write-Host "  Zip: $ZipUrl" }
+        else {
+            Write-Host "  Would look up the latest release of $repo"
+            Write-Host "  Fallback without a release: $branchUrl"
+        }
+        Write-Host "  Install to: $InstallDir"
+        if ($Launch) { Write-Host '  Start the menu: Runners\Run-Menu.ps1' }
+        return 0
+    }
+
+    # Windows PowerShell 5.1 on older Windows builds does not offer TLS 1.2 by itself.
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+
+    $url = $ZipUrl
+    $hashUrl = if ($ZipUrl) { "$ZipUrl.SHA256" } else { '' }
+    $hashRequired = $false
+    if ($ZipUrl) { Write-Host "Source: $ZipUrl" }
+    else {
+        try {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+            $asset = @($release.assets | Where-Object { $_.name -like 'WindowsCleanupSuite-*.zip' }) | Select-Object -First 1
+            if ($asset) {
+                $url = $asset.browser_download_url
+                $hashAsset = @($release.assets | Where-Object { $_.name -eq "$($asset.name).SHA256" }) | Select-Object -First 1
+                $hashUrl = if ($hashAsset) { $hashAsset.browser_download_url } else { '' }
+                $hashRequired = [bool]$hashAsset
+                Write-Host "Source: release $($release.tag_name)"
             }
-            Write-Host "  Preserved your Backups/Config/Logs (migrated into the new extraction)" -ForegroundColor DarkGray
-        }
-        $removed = $false
-        for ($i = 0; $i -lt 3 -and -not $removed; $i++) {
-            Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-            if (-not (Test-Path $InstallDir)) { $removed = $true } else { Start-Sleep -Seconds 2 }
-        }
-        if (-not $removed) {
-            $InstallDir = Join-Path $env:TEMP ("WindowsCleanupSuite-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-            Write-Host "  Previous install dir was locked - using a fresh dir instead: $InstallDir" -ForegroundColor Yellow
+        } catch { Write-Host "Could not look up the latest release: $($_.Exception.Message)" -ForegroundColor Yellow }
+        if (-not $url) {
+            $url = $branchUrl
+            Write-Host "Source: branch '$Branch' (development version, without checksum)" -ForegroundColor Yellow
         }
     }
-}
-try {
-    Expand-Archive -Path $zipFile -DestinationPath $InstallDir -Force -ErrorAction Stop
-} catch {
-    Write-Error "Failed to extract $zipFile to $InstallDir - $($_.Exception.Message)"
-    exit 1
-}
-if ($preserveDir) {
-    # Branch archives add a top-level '<repo>-<branch>' folder - migrate into the
-    # directory that actually contains Runners\, if that is not the root.
-    $targetRoot = $InstallDir
-    if (-not (Test-Path (Join-Path $targetRoot 'Runners'))) {
-        $nested = Get-ChildItem -Path $InstallDir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'Runners') } | Select-Object -First 1
-        if ($nested) { $targetRoot = $nested.FullName }
+
+    $work = Join-Path $env:TEMP ('wcs-setup-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $work -Force -ErrorAction Stop | Out-Null
+        $zipFile = Join-Path $work 'suite.zip'
+        $isLocal = $ZipUrl -and (Test-Path -LiteralPath $ZipUrl -PathType Leaf)
+        Write-Host "Downloading: $url"
+        if ($isLocal) { Copy-Item -LiteralPath $ZipUrl -Destination $zipFile -ErrorAction Stop }
+        else { Invoke-WebRequest -Uri $url -OutFile $zipFile -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop }
+
+        if (-not $SkipHashCheck -and $hashUrl) {
+            $hashFile = Join-Path $work 'suite.SHA256'
+            try {
+                if ($isLocal) { Copy-Item -LiteralPath $hashUrl -Destination $hashFile -ErrorAction Stop }
+                else { Invoke-WebRequest -Uri $hashUrl -OutFile $hashFile -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop }
+            } catch {
+                if ($hashRequired) { throw "The checksum of this release could not be downloaded: $($_.Exception.Message)" }
+                Write-Host '  No checksum file found - continuing without integrity check.' -ForegroundColor Yellow
+            }
+            if (Test-Path -LiteralPath $hashFile) {
+                $text = [string](Get-Content -LiteralPath $hashFile -Raw)
+                if ($text -notmatch '^\s*([a-fA-F0-9]{64})\b') { throw 'The checksum file is not valid.' }
+                $expected = $Matches[1].ToUpperInvariant()
+                $actual = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($expected -ne $actual) { throw "SHA-256 MISMATCH - the download was discarded.`n  Expected: $expected`n  Actual:   $actual" }
+                Write-Host '  SHA-256 checksum OK' -ForegroundColor Green
+            }
+        }
+
+        $unpacked = Join-Path $work 'unpacked'
+        Expand-Archive -LiteralPath $zipFile -DestinationPath $unpacked -Force -ErrorAction Stop
+        # Branch archives have a top-level '<repo>-<branch>' folder, release zips do not.
+        $root = @($unpacked) + @(Get-ChildItem -LiteralPath $unpacked -Directory | ForEach-Object { $_.FullName }) |
+            Where-Object { (Test-Path -LiteralPath (Join-Path $_ 'Runners\Run-Menu.ps1')) -and (Test-Path -LiteralPath (Join-Path $_ 'Cleanups')) } | Select-Object -First 1
+        if (-not $root) { throw 'The archive does not contain the suite (no Cleanups\ and Runners\).' }
+
+        Write-Host "Installing to: $InstallDir"
+        Install-WCSSuite -Source $root -Target $InstallDir
+
+        # Up to v1.4 the launcher installed to %TEMP%: take the backups and settings along.
+        if ($isDefaultDir) {
+            foreach ($name in @('Backups', 'Config')) {
+                $old = Join-Path $legacyDir $name
+                $new = Join-Path $InstallDir $name
+                if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $new)) {
+                    Copy-Item -LiteralPath $old -Destination $new -Recurse -ErrorAction Stop
+                    Write-Host "  Copied $name from the previous install in $legacyDir" -ForegroundColor Gray
+                }
+            }
+        }
+    } catch {
+        Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
+        return 1
+    } finally {
+        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    foreach ($p in @(Get-ChildItem -Path $preserveDir -Directory -ErrorAction SilentlyContinue)) {
-        Copy-Item -Path $p.FullName -Destination (Join-Path $targetRoot $p.Name) -Recurse -Force -ErrorAction SilentlyContinue
+
+    $menu = Join-Path $InstallDir 'Runners\Run-Menu.ps1'
+    if (-not $Launch) {
+        Write-Host "Ready. Start with: powershell -ExecutionPolicy Bypass -File `"$menu`"" -ForegroundColor Green
+        return 0
     }
-    Remove-Item -Path $preserveDir -Recurse -Force -ErrorAction SilentlyContinue
-}
-# Sanity: a correct release zip keeps the directory structure (Cleanups\, Runners\).
-if (-not (Test-Path (Join-Path $InstallDir 'Cleanups')) -or -not (Test-Path (Join-Path $InstallDir 'Runners'))) {
-    Write-Warning "Extracted suite at $InstallDir looks incomplete (no Cleanups\\ or Runners\\) - the archive layout may be wrong."
+    # A child process: "irm | iex" also works where the execution policy blocks script files.
+    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    & $exe -NoProfile -ExecutionPolicy Bypass -File $menu | Out-Host
+    return [int]$LASTEXITCODE
 }
 
-# --- Launch -------------------------------------------------------------------------
-if ($Launch) {
-    $menuPath = Get-ChildItem -Path $InstallDir -Recurse -Filter 'Run-Menu.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $menuPath) {
-        Write-Error "Menu not found in extracted suite: $InstallDir (expected Runners\Run-Menu.ps1)"
-        exit 1
-    }
-    Write-Host "Launching: $menuPath" -ForegroundColor Green
-    & $menuPath.FullName
-    exit $LASTEXITCODE
-} else {
-    # Branch archives extract with a top-level '<repo>-<branch>' folder; release
-    # zips keep the repo layout (Runners\Run-Menu.ps1) - locate the menu
-    # recursively anyway so both layouts work.
-    $menuPath = Get-ChildItem -Path $InstallDir -Recurse -Filter 'Run-Menu.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($menuPath) {
-        Write-Host "Suite extracted to $InstallDir. Launch with: & '$($menuPath.FullName)'" -ForegroundColor Gray
-        exit 0
-    } else {
-        # Same failure semantics as the launch path: no runnable menu = failed extraction.
-        Write-Error "Suite extracted to $InstallDir, but Run-Menu.ps1 was not found - check the archive layout."
-        exit 1
-    }
-}
+$wcsExit = Invoke-WCSLauncher -ZipUrl $ZipUrl -Branch $Branch -InstallDir $InstallDir -Launch ([bool]$Launch) -DryRun ([bool]$WhatIf) -SkipHashCheck ([bool]$SkipHashCheck)
+# "exit" would close the window of somebody who pasted the "irm | iex" one-liner.
+if ($PSCommandPath) { exit $wcsExit }
