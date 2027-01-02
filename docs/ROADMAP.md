@@ -1,9 +1,8 @@
 # Roadmap and handover
 
 Open work after 1.5.0, written for whoever continues, including an agent session that
-starts without any history. State: 2027-01-02, merged to `main`,
-not released. Check the facts
-below against the code before relying on them, and delete an item when it is done.
+starts without any history. State: 2027-01-02, 1.5.0 released from
+`main`, before any apply on a real system (item 1). Check the facts below against the code before relying on them, and delete an item when it is done.
 
 ## Rules to keep
 
@@ -145,15 +144,13 @@ installed. Read levels and topics from `Core/WCS.Catalog.ps1` and start
 `Runners/Run-Menu.ps1 -NonInteractive` as a separate process. Do not put cleanup logic in the
 window. Start with preview only.
 
-## Releasing 1.5.0
+## Releasing a version
 
-Blocked on the owner's laptop test (item 1, levels 1 and 2).
-
-1. In a pull request, replace "Unreleased" with the date in the `## [1.5.0]` heading of `CHANGELOG.md`. Keep the
-   version in the heading: `release.yml` reads that section and compares the tag to `VERSION`.
-   Wait for `validate`. The repository allows rebase merges only.
-2. After the merge, push the tag `v1.5.0`. This publishes the release.
-3. Run the one-line launcher from the README and check that it installs 1.5.0.
+1. In a pull request, set `VERSION` and add a `## [x.y.z] - date` section to `CHANGELOG.md`:
+   `release.yml` reads that section and compares the tag to `VERSION`. Wait for `validate`.
+   The repository allows rebase merges only.
+2. After the merge, push the tag `vx.y.z`. This publishes the release.
+3. Run the one-line launcher from the README and check that it installs the new version.
 
 **Decision for the owner:** two machine inventories (`Audit/*-20261120.csv`) were deleted, but
 they remain in the git history and under the tag `v1.4.0`. Removing them means rewriting
