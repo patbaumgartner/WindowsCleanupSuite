@@ -1,17 +1,19 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Scheduled re-run support: register/unregister a Windows Task Scheduler task that
-    periodically re-runs the debloat suite (Runners\Run-Menu.ps1 -NonInteractive -Apply as SYSTEM).
+    Scheduled re-runs: registers a Windows Task Scheduler task that repeats the cleanup
+    (Runners\Run-Menu.ps1 -NonInteractive -Apply) every N days.
 
 .DESCRIPTION
     The task honors Config\UserPreferences.json:
-      - AutoReRunDays = repetition interval in days. Register-WCSReRunTask -Days -1
-        resolves it (fallback 7); -Days 0 unregisters the task instead.
-      - Level / Topics  = the scheduled command line (fallback: -Level 4, level defaults).
-    Registering as SYSTEM requires Administrator; non-admin callers get a clear warning
-    (use -WhatIf to preview the registration).
-    Task name: WindowsCleanupSuite_ReRun
+      - AutoReRunDays = interval in days. -Days -1 resolves it (fallback 7), -Days 0
+        unregisters the task.
+      - Level / Topics = what the task runs (fallback: level 1, its default topics).
+
+    It runs elevated as the user who registers it, while that user is signed in. It does
+    not run as SYSTEM: SYSTEM has its own HKCU hive, so per-user settings would end up in
+    the wrong place, and it must not execute scripts from a folder a user can write to.
+    Registering requires Administrator (use -WhatIf to preview).
 #>
 
 $WCS_ReRunTaskName = 'WindowsCleanupSuite_ReRun'
@@ -19,8 +21,8 @@ $WCS_ReRunTaskName = 'WindowsCleanupSuite_ReRun'
 function Get-WCSRoot { return Split-Path -Parent $PSScriptRoot }
 
 function Get-WCSPowerShellExe {
-    # A SYSTEM task must not execute binaries from user-writable locations: prefer the
-    # machine-wide Windows PowerShell (admin-controlled); pwsh is only a fallback.
+    # An elevated task must not depend on a binary in a user-writable location: prefer the
+    # machine-wide Windows PowerShell; pwsh is only a fallback.
     $systemPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (Test-Path $systemPs) { return $systemPs }
     $cmd = Get-Command pwsh -ErrorAction SilentlyContinue
@@ -57,16 +59,16 @@ function Get-WCSReRunDays {
 
 function Get-WCSReRunActionArguments {
     <# Run-Menu.ps1 argument string for the scheduled task; honors stored Level/Topics.
-       Values are validated first: the task runs as SYSTEM, so a malformed or hostile
+       Values are validated first: the task runs elevated, so a malformed or hostile
        preference (e.g. Level = '4 -AllowRisky') must not become extra CLI arguments. #>
     param([psobject]$Prefs = $null)
     if ($null -eq $Prefs) { $Prefs = Get-WCSReRunPreferences }
     $validLevels = @('1', '2', '3', '4', 'Safe', 'Balanced', 'Aggressive', 'Extreme')
-    $levelArg = '4'
+    $levelArg = '1'
     if ($Prefs -and $Prefs.Level) {
         $candidate = [string]$Prefs.Level
         if ($validLevels -contains $candidate) { $levelArg = $candidate }
-        else { Write-Warning "Ignoring invalid stored Level '$candidate' (valid: $($validLevels -join ', ')) - falling back to 4." }
+        else { Write-Warning "Ignoring invalid stored Level '$candidate' (valid: $($validLevels -join ', ')) - falling back to 1." }
     }
     $arg = "-NonInteractive -Level $levelArg -Apply -AutoApprove"
     if ($Prefs -and $Prefs.Topics -and @($Prefs.Topics).Count) {
@@ -92,8 +94,7 @@ function Get-WCSReRunActionArguments {
 
 function Register-WCSReRunTask {
     <#
-        Registers WindowsCleanupSuite_ReRun: trigger at -Hour, repeating every -Days days,
-        running the stored Level/Topics from Config\UserPreferences.json as SYSTEM.
+        Registers WindowsCleanupSuite_ReRun at -Hour, every -Days days.
         -Days -1 resolves AutoReRunDays from the prefs (fallback 7); -Days 0 unregisters.
         Returns $true on success.
     #>
@@ -101,48 +102,58 @@ function Register-WCSReRunTask {
         [ValidateRange(-1, 365)][int]$Days = -1,
         [ValidateRange(0, 23)][int]$Hour = 8,
         [switch]$WhatIf,
-        [psobject]$Prefs = $null   # injectable for hermetic tests; default reads Config\UserPreferences.json
+        [psobject]$Prefs = $null   # injectable for tests; default reads Config\UserPreferences.json
     )
 
     if ($Days -eq 0) { return (Unregister-WCSReRunTask -WhatIf:$WhatIf) }
 
     $root = Get-WCSRoot
-    $prefsFile = Join-Path $root 'Config\UserPreferences.json'
-    $fileExisted = Test-Path $prefsFile
-    if ($null -eq $Prefs) { $prefs = Get-WCSReRunPreferences } else { $fileExisted = $false }
-    if ($fileExisted -and $null -eq $prefs) {
-        Write-Error '  Config\UserPreferences.json exists but is unreadable/invalid JSON - fix or remove it before registering (refusing to silently fall back to -Level 4 defaults).'
-        return $false
+    if ($null -eq $Prefs) {
+        $Prefs = Get-WCSReRunPreferences
+        if ($null -eq $Prefs -and (Test-Path (Join-Path $root 'Config\UserPreferences.json'))) {
+            Write-Warning 'Config\UserPreferences.json exists but is unreadable/invalid JSON - fix or remove it before registering.'
+            return $false
+        }
     }
-    $days = Get-WCSReRunDays -Days $Days -Prefs $prefs
+    $interval = Get-WCSReRunDays -Days $Days -Prefs $Prefs
     $runScript = Join-Path $root 'Runners\Run-Menu.ps1'
-    if (-not (Test-Path $runScript)) { Write-Error "Run-Menu.ps1 not found at $runScript"; return $false }
+    if (-not (Test-Path $runScript)) { Write-Warning "Run-Menu.ps1 not found at $runScript"; return $false }
 
     $exe = Get-WCSPowerShellExe
-    $actionArgs = Get-WCSReRunActionArguments -Prefs $prefs
-    $startDate = (Get-Date -Hour $Hour -Minute 0 -Second 0 -Millisecond 0)
-    if ($startDate -le (Get-Date)) { $startDate = $startDate.AddDays(1) }
+    $actionArgs = Get-WCSReRunActionArguments -Prefs $Prefs
+    $at = Get-Date -Hour $Hour -Minute 0 -Second 0 -Millisecond 0
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $argument = "-WindowStyle Minimized -NoProfile -ExecutionPolicy Bypass -File `"$runScript`" $actionArgs"
 
-    $trigger = New-ScheduledTaskTrigger -Once -At $startDate -RepetitionInterval (New-TimeSpan -Days $days) -RepetitionDuration ([TimeSpan]::MaxValue)
-    # -NoProfile: no user-profile side effects; -ExecutionPolicy Bypass: the scheduled
-    # run must not silently fail on Restricted/AllSigned machines (scripts are unsigned).
-    $action = New-ScheduledTaskAction -Execute $exe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$runScript`" $actionArgs"
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -WakeToRun
-
-    $summary = "task '$WCS_ReRunTaskName' (start $($startDate.ToShortTimeString()), every $days day(s), as SYSTEM, cmd: $exe -NoProfile -ExecutionPolicy Bypass -File $runScript $actionArgs)"
+    $summary = "task '$WCS_ReRunTaskName' (every $interval day(s) at $($at.ToShortTimeString()), elevated as $user, command: $exe $argument)"
     if ($WhatIf) {
         Write-Host "Would register $summary" -ForegroundColor Cyan
         return $true
     }
     if (-not (Test-WCSIsAdmin)) {
-        Write-Warning "Registering '$WCS_ReRunTaskName' as SYSTEM requires Administrator - run elevated. Preview with: Register-WCSReRunTask -Days $days -WhatIf"
+        Write-Warning 'Scheduling requires Administrator - start PowerShell with "Run as administrator" and try again.'
+        return $false
+    }
+    $temp = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')
+    if ("$root\".StartsWith("$temp\", [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Warning "The suite is in the temp folder ($root), where Windows may delete it. Install it elsewhere before scheduling (Launcher.ps1 uses %LOCALAPPDATA%\WindowsCleanupSuite)."
         return $false
     }
 
     try {
-        Register-ScheduledTask -TaskName $WCS_ReRunTaskName -TaskPath '\' -Trigger $trigger -Action $action -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
+        $definition = @{
+            TaskName    = $WCS_ReRunTaskName
+            TaskPath    = '\'
+            Trigger     = New-ScheduledTaskTrigger -Daily -DaysInterval $interval -At $at -ErrorAction Stop
+            # -NoProfile: no side effects of a user profile; Bypass: the scripts are unsigned.
+            Action      = New-ScheduledTaskAction -Execute $exe -Argument $argument -ErrorAction Stop
+            Settings    = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ErrorAction Stop
+            Principal   = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest -ErrorAction Stop
+            Description = 'Repeats the WindowsCleanupSuite cleanup with your saved level and topics.'
+        }
+        Register-ScheduledTask @definition -Force -ErrorAction Stop | Out-Null
         Write-Host "Registered $summary" -ForegroundColor Green
-        Write-Host 'Unregister anytime: Unregister-WCSReRunTask (or Runners\Run-Menu.ps1 -ScheduleDays 0).' -ForegroundColor Gray
+        Write-Host 'Stop it with: Runners\Run-Menu.ps1 -ScheduleDays 0' -ForegroundColor Gray
         return $true
     } catch {
         Write-Warning "Failed to register task: $($_.Exception.Message)"
@@ -153,6 +164,10 @@ function Register-WCSReRunTask {
 function Unregister-WCSReRunTask {
     param([switch]$WhatIf)
     if ($WhatIf) { Write-Host "Would unregister '$WCS_ReRunTaskName'"; return $true }
+    if (-not (Get-WCSReRunTask)) {
+        Write-Host "Task '$WCS_ReRunTaskName' is not registered." -ForegroundColor Gray
+        return $true
+    }
     if (-not (Test-WCSIsAdmin)) {
         Write-Warning "Unregistering '$WCS_ReRunTaskName' requires Administrator - run elevated."
         return $false
@@ -162,10 +177,6 @@ function Unregister-WCSReRunTask {
         Write-Host "Unregistered '$WCS_ReRunTaskName'." -ForegroundColor Green
         return $true
     } catch {
-        if ($_.Exception.Message -match 'not found' -or $null -eq $_) {
-            Write-Host "Task '$WCS_ReRunTaskName' is not registered." -ForegroundColor Gray
-            return $true
-        }
         Write-Warning "Failed to unregister: $($_.Exception.Message)"
         return $false
     }

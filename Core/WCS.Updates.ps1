@@ -4,14 +4,10 @@
     debloat suite so re-installed bloatware gets removed again.
 
 .DESCRIPTION
-    Features:
-      - Detects available update managers (winget.exe / choco.exe / none).
-      - Runs "winget upgrade --all" or "choco upgrade all" silently with logs.
-      - Optional: upgrade specific packages only with -PackageIds (e.g. winget -Force support)
-        or include unknown versions with -IncludeUnknown (the default for winget).
-      - Re-debloats afterwards via Runners\Run-Menu.ps1 -NonInteractive -Apply (removes
-        apps that updates reinstalled, e.g. wifi kill apps, and repairs update-side bloat).
-    All commands are logged to Logs\updates-*.log with timestamps.
+      - Uses winget when available, otherwise Chocolatey.
+      - Upgrades everything, or only the packages given with -PackageIds (-Force
+        reinstalls them, -IncludeUnknown also upgrades apps with an unknown version).
+      - Logs every command and its output to Logs\<timestamp>-updates.log.
 #>
 
 . (Join-Path $PSScriptRoot 'CleanupEngine.ps1')
@@ -23,12 +19,40 @@ function Get-WCSActiveUpdateManager {
     return $null
 }
 
+function Get-WCSUpdateCommands {
+    <# The argument lists to run: one for everything, or one per package (winget takes one --id). #>
+    param([string]$Manager, [string[]]$PackageIds = @(), [switch]$Force, [switch]$IncludeUnknown)
+    $ids = @($PackageIds | Where-Object { $_ })
+    if ($Manager -eq 'choco') {
+        $extra = if ($Force) { @('--force') } else { @() }
+        $what = if ($ids.Count) { $ids } else { @('all') }
+        return , @(, (@('upgrade') + $what + '-y' + $extra))
+    }
+    $base = @('upgrade', '--silent', '--disable-interactivity', '--accept-source-agreements', '--accept-package-agreements')
+    if (-not $ids.Count) {
+        $all = $base + '--all'
+        if ($IncludeUnknown) { $all += '--include-unknown' }
+        return , @(, $all)
+    }
+    $commands = @()
+    foreach ($id in $ids) {
+        $one = $base + @('--exact', '--id', $id)
+        if ($Force) { $one += '--force' }
+        $commands += , $one
+    }
+    return , $commands
+}
+
+function Test-WCSUpdateExitCode {
+    <# 0 = updated; winget -1978335189 / -1978335188 = no (applicable) update; choco 1641/3010 = restart needed. #>
+    param([string]$Manager, [int]$ExitCode)
+    if ($ExitCode -eq 0) { return $true }
+    if ($Manager -eq 'winget') { return ($ExitCode -in @(-1978335189, -1978335188)) }
+    return ($ExitCode -in @(1641, 3010))
+}
+
 function Invoke-WCSUpdateManager {
-    <#
-        Runs the detected update manager (applies updates immediately).
-        -PackageIds upgrades only the given IDs (winget: --id <Id> --force with -Force).
-        Returns hashtable: @{ Manager; Success; ExitCode; Output }
-    #>
+    <# Runs the updates. Returns an object with Manager, Success, ExitCode, Output. #>
     param(
         [string[]]$PackageIds = @(),
         [switch]$Force,
@@ -36,60 +60,42 @@ function Invoke-WCSUpdateManager {
     )
 
     $manager = Get-WCSActiveUpdateManager
-    $root = Split-Path -Parent $PSScriptRoot
-    $logsDir = Join-Path $root 'Logs'
-    if (-not (Test-Path $logsDir)) { New-Item -ItemType Directory -Path $logsDir -Force | Out-Null }
-    $logFile = Join-Path $logsDir "$(Get-Date -Format 'yyyyMMdd-HHmmss')-updates.log"
-
     if (-not $manager) {
         Write-Host 'No update manager found (winget or choco). Install one first, then re-run.' -ForegroundColor Yellow
         return [pscustomobject]@{ Manager = $null; Success = $false; ExitCode = 1; Output = '' }
     }
 
     Write-Host "Running updates via $manager..." -ForegroundColor Cyan
-    $cmd = switch ($manager) {
-        'winget' {
-            $base = @('upgrade', '--silent', '--accept-source-agreements', '--accept-package-agreements')
-            if ($PackageIds -and $PackageIds.Count) {
-                $all = @()
-                foreach ($id in $PackageIds) { $all += @('--id', $id) }
-                if ($Force) { $all += '--force' }
-                $base + $all
-            } else {
-                $cmds = $base + @('--all')
-                if ($IncludeUnknown) { $cmds += '--include-unknown' }
-                $cmds
+    $result = [pscustomobject]@{ Manager = $manager; Success = $true; ExitCode = 0; Output = '' }
+    $log = New-Object System.Collections.Generic.List[string]
+    $log.Add("WindowsCleanupSuite updates - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+    foreach ($arguments in (Get-WCSUpdateCommands -Manager $manager -PackageIds $PackageIds -Force:$Force -IncludeUnknown:$IncludeUnknown)) {
+        $log.Add("> $manager $($arguments -join ' ')")
+        Write-Host "  Command: $manager $($arguments -join ' ')" -ForegroundColor Gray
+        try {
+            & $manager @arguments 2>&1 | ForEach-Object {
+                $text = ([string]$_).Trim()
+                # winget redraws progress bars and spinners; only real lines are worth keeping.
+                if ($text -match '[A-Za-z0-9]{2}' -and $text -notmatch '^\S{0,40}\s+[\d.,]+ ?[KMG]?B / ') { $log.Add($text); Write-Host "  $text" }
             }
+            $code = [int]$LASTEXITCODE
+        } catch {
+            $code = 1
+            $log.Add("Error: $($_.Exception.Message)")
+            Write-Warning "  $($_.Exception.Message)"
         }
-        'choco'  {
-            if ($PackageIds -and $PackageIds.Count) { @('upgrade') + $PackageIds + '-y' }
-            else { @('upgrade', 'all', '-y') }
-        }
-        default { @('upgrade', '--all') }
+        $log.Add("Exit code: $code")
+        if (-not (Test-WCSUpdateExitCode -Manager $manager -ExitCode $code)) { $result.Success = $false; $result.ExitCode = $code }
     }
-    Write-Host "  Command: $manager $($cmd -join ' ')" -ForegroundColor Gray
+    $result.Output = $log -join [Environment]::NewLine
 
-    $result = [pscustomobject]@{ Manager = $manager; Success = $false; ExitCode = 0; Output = '' }
     try {
-        $output = & $manager @cmd 2>&1
-        $exit = $LASTEXITCODE
-        $result.ExitCode = if ($null -eq $exit) { 0 } else { [int]$exit }
-        $result.Success = ($result.ExitCode -eq 0)
-        $result.Output = [string]$output
-        foreach ($line in ($output -split "`n")) {
-            if ($line.Trim()) { Write-Host "  $($line.Trim())" }
-        }
-    } catch {
-        $result.Success = $false
-        $result.ExitCode = 1
-        $result.Output = "Error: $($_.Exception.Message)"
-        Write-Warning "  $($result.Output)"
-    }
-
-    $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    $logText = "WindowsCleanupSuite updates - $timestamp`nManager: $manager`nCommand: $manager $($cmd -join ' ')`nExit code: $($result.ExitCode)`nSuccess: $($result.Success)`n---`n$($result.Output)"
-    Set-Content -Path $logFile -Value $logText -Encoding UTF8
-    Write-Host "  Updates finished. Log: $logFile" -ForegroundColor Gray
+        $logsDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'Logs'
+        if (-not (Test-Path $logsDir)) { New-Item -ItemType Directory -Path $logsDir -Force -ErrorAction Stop | Out-Null }
+        $logFile = Join-Path $logsDir "$(Get-Date -Format 'yyyyMMdd-HHmmss')-updates.log"
+        Set-Content -Path $logFile -Value $result.Output -Encoding UTF8 -ErrorAction Stop
+        Write-Host "  Updates finished. Log: $logFile" -ForegroundColor Gray
+    } catch { Write-Warning "  Could not write the update log: $($_.Exception.Message)" }
     return $result
 }
 
@@ -98,7 +104,7 @@ function Invoke-WCSDebloatAfterUpdates {
        Topics/AllowRisky are forwarded so the re-debloat matches the user's selection
        instead of silently applying every level-default topic. #>
     param(
-        [ValidateSet('Safe', 'Balanced', 'Aggressive', 'Extreme')][string]$Level = 'Extreme',
+        [ValidateSet('Safe', 'Balanced', 'Aggressive', 'Extreme')][string]$Level = 'Safe',
         [string[]]$Topics = @(),
         [switch]$AllowRisky,
         [switch]$Apply
