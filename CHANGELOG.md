@@ -3,7 +3,7 @@
 All notable changes to WindowsCleanupSuite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [1.5.0] - Unreleased
+## [1.5.0] - 2027-01-02
 
 ### Changed: please read before updating
 - **Levels 1 and 2 remove far fewer apps.** Mail, Media Player, Phone Link, Sticky Notes, To Do, Spotify, Netflix and similar apps are now removed from level 3 only.
