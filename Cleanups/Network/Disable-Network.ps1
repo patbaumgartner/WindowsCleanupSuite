@@ -66,7 +66,7 @@ if ($dns -and $dns.Enabled) {
                 $addr = Get-DnsClientServerAddress -InterfaceIndex $iface.ifIndex -AddressFamily IPv4 -ErrorAction Stop
                 $current = @($addr.ServerAddresses)
                 $wasDhcp = ($addr.Dhcp -eq 'Enabled' -or $addr.ConnectionSpecificSuffix -eq '' -and $addr.Dhcp)
-                try { $wasDhcp = ((Get-NetIPInterface -InterfaceIndex $iface.ifIndex -AddressFamily IPv4 -ErrorAction Stop).Dhcp) -eq 'Enabled' } catch {}
+                try { $wasDhcp = ((Get-NetIPInterface -InterfaceIndex $iface.ifIndex -AddressFamily IPv4 -ErrorAction Stop).Dhcp) -eq 'Enabled' } catch { Write-Verbose "No IP interface data for $($iface.Name)" }
             } catch { $current = @(); $wasDhcp = $true }
 
             # WasDhcp describes the IPv4 ADDRESS configuration, not the DNS origin: an
@@ -89,7 +89,7 @@ if ($dns -and $dns.Enabled) {
             New-SuiteBackupFile -BackupRoot $backupRoot -FileName "dns_if$($iface.ifIndex)_$(Get-SuiteSafeFileName $iface.Name).json" -Record @{
                 Type = 'Dns'; InterfaceIndex = $iface.ifIndex; InterfaceAlias = $iface.Name
                 WasDhcp = [bool]$wasDhcp; WasStaticDns = [bool]$staticDns; PreviousServers = $current; NewServers = @($dns.Servers); Reason = $dns.Reason
-            }
+            } | Out-Null
 
             try {
                 Set-DnsClientServerAddress -InterfaceIndex $iface.ifIndex -ServerAddresses $dns.Servers -ErrorAction Stop

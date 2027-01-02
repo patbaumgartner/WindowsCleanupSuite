@@ -1,19 +1,21 @@
-# DNS reset cleanup manifest - Chainski WindowsCleanerUtility + Marvin700.
+# DNS reset cleanup manifest.
+#
+# Commands run in every level and keep the network configuration intact.
+# RiskyCommands (-AllowRisky) reset the IP stack: that drops the connection, removes
+# static IP addresses and can break VPN and Hyper-V/WSL adapters until they are set up again.
 @{
     Project = 'WindowsCleanupSuite'
     Cleanup = 'DNSReset'
-    Description = 'Resets the DNS resolver cache and network stack settings (Chainski WindowsCleanerUtility DNS reset + Marvin700).'
+    Description = 'Flushes the DNS cache and restores the Windows default TCP tuning (RSS and autotuning on). A full network stack reset only runs with -AllowRisky.'
     ProtectedPatterns = @('*DSA*', '*Driver*Support*')
 
     Commands = @(
-        'ipconfig /release',
-        'ipconfig /renew',
-        'ipconfig /flushdns',
-        'netsh int ip reset',
-        'netsh winsock reset',
-        'netsh interface ipv4 reset',
-        'netsh interface ipv6 reset',
-        'netsh int tcp set global rss=disabled',
-        'netsh int tcp set global autotuninglevel=restricted'
+        @{ Command = 'ipconfig /flushdns';                                 RequiresAdmin = $false },
+        @{ Command = 'netsh int tcp set global rss=enabled';               RequiresAdmin = $true },
+        @{ Command = 'netsh int tcp set global autotuninglevel=normal';    RequiresAdmin = $true }
+    )
+    RiskyCommands = @(
+        @{ Command = 'netsh winsock reset'; RequiresAdmin = $true },
+        @{ Command = 'netsh int ip reset';  RequiresAdmin = $true }
     )
 }
