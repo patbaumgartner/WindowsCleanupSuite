@@ -46,13 +46,12 @@
         @{ Hive = 'HKLM'; Name = 'OneDrive';                            Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'CCleaner';                            Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'InstallHelper';                       Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
-        @{ Hive = 'HKLM'; Name = 'Cisco Secure Client';                 Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'AnalyticsSrv';                        Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'ConnectionCenter';                    Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'Redirector';                          Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
-        @{ Hive = 'HKLM'; Name = 'CtxsDPS';                             Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
-        @{ Hive = 'HKLM'; Name = 'Intel® Graphics Software';            Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
-        @{ Hive = 'HKLM'; Name = 'Intel Graphics Software';             Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
+        # Also matches the registered-trademark spelling; this file stays ASCII because
+        # Windows PowerShell 5.1 reads UTF-8 without BOM as ANSI.
+        @{ Hive = 'HKLM'; NamePattern = 'Intel*Graphics Software';      Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'Dropbox';                             Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' },
         @{ Hive = 'HKLM'; Name = 'OneDrive';                            Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' }
     )
