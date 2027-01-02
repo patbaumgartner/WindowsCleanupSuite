@@ -125,7 +125,6 @@ function Test-WCSCacheManifest {
                 continue
             }
             $segments = $path -split '/'
-            $leaf = $segments[-1]
             $prefix = if ($segments.Count -gt 1) { ($segments[0..($segments.Count - 2)] -join '/') } else { '' }
             if ($prefix -match '[*?\[]') {
                 $errors += "Category '$name' path '$path' has a wildcard outside the final segment."

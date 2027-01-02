@@ -25,7 +25,7 @@
     Only review this cleanup subfolder of Backups\ (e.g. WindowsSpeedup).
 
 .PARAMETER Restore
-    After the review, run Tools\Restore-WCSBackup.ps1 -Backups (requires Administrator).
+    After the review, restore the reviewed cleanup(s) (requires Administrator).
 
 .PARAMETER WhatIf
     Preview: show what would be restored, but do not run the restore.
@@ -77,8 +77,9 @@ function Invoke-WCSReviewRestore {
         return $false
     }
     Write-Host ''
-    Write-Host 'Running restore (Tools\Restore-WCSBackup.ps1 -Backups)...' -ForegroundColor Cyan
-    & $restoreTool -Backups
+    # A review that was limited to one cleanup restores only that one.
+    $restoreArgs = if ($script:restoreOnly) { @{ Cleanup = $script:restoreOnly } } else { @{ Backups = $true } }
+    & $restoreTool @restoreArgs | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -135,6 +136,9 @@ if ($null -eq $pick -or $pick -eq '' -or $pick -in @('a', 'all')) {
     $selected = $groups
 }
 
+$script:restoreOnly = if ($Cleanup) { $Cleanup } elseif (@($selected).Count -lt $groups.Count) { [string]@($selected)[0].Name } else { '' }
+$what = if ($script:restoreOnly) { $script:restoreOnly } else { 'everything' }
+
 foreach ($g in $selected) {
     Show-WCSBackupReviewRows -Rows @($g.Group) -Title "$($g.Name) ($($g.Count) record(s))"
 }
@@ -144,12 +148,12 @@ Write-Host "Total: $($rows.Count) backup record(s) in $($groups.Count) cleanup f
 # --- optional restore ----------------------------------------------------------------
 $doRestore = $Restore
 if (-not $doRestore) {
-    $ans = Read-WCSReviewInput -Prompt 'Run restore now (Tools\Restore-WCSBackup.ps1 -Backups)? [y/N]'
+    $ans = Read-WCSReviewInput -Prompt "Restore $what now? [y/N]"
     if ($null -ne $ans -and $ans -in @('y', 'yes')) { $doRestore = $true }
 }
 if ($doRestore) {
     if ($WhatIfPreference) {
-        Write-Host '  (-WhatIf) Would run: Tools\Restore-WCSBackup.ps1 -Backups' -ForegroundColor Yellow
+        Write-Host '  (-WhatIf) Would restore: ' -NoNewline -ForegroundColor Yellow; Write-Host $what -ForegroundColor Yellow
         exit 0
     }
     if (Invoke-WCSReviewRestore) { exit 0 } else { exit 1 }

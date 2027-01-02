@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Compress-Archive flattens every entry to its file name only - with absolute
-    paths AND with repo-relative paths - so same-named files (the 14
+    paths AND with repo-relative paths - so same-named files (every
     Manifest.psd1, ci.yml/release.yml, ...) collide into a single entry and the
     extracted archive is unusable. New-WCSZip uses System.IO.Compression directly
     and writes each file under its source-relative path with '/' separators,
@@ -28,11 +28,14 @@ function New-WCSZip {
         [string]$SourceRoot,
 
         # Directory names skipped at any depth.
-        [string[]]$ExcludeDirNames = @('.git', 'Logs', 'Backups')
+        [string[]]$ExcludeDirNames = @('.git', 'Logs', 'Backups', 'Config'),
+
+        # Relative paths (with '/') that describe this machine and must not be published.
+        [string[]]$ExcludePatterns = @('Audit/*.csv', 'Config/UserPreferences.json', '*.zip', '*.zip.SHA256')
     )
 
     if (-not $SourceRoot) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
-    $SourceRoot = (Resolve-Path -LiteralPath $SourceRoot -ErrorAction Stop).Path
+    $SourceRoot = (Resolve-Path -LiteralPath $SourceRoot -ErrorAction Stop).ProviderPath
     $DestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
     if (Test-Path -LiteralPath $DestinationPath) { Remove-Item -LiteralPath $DestinationPath -Force }
 
@@ -48,6 +51,7 @@ function New-WCSZip {
             $segments = $rel -split '/'
             $dirSegments = if ($segments.Count -gt 1) { $segments[0..($segments.Count - 2)] } else { @() }
             if (@($dirSegments | Where-Object { $ExcludeDirNames -contains $_ }).Count -gt 0) { continue }
+            if (@($ExcludePatterns | Where-Object { $rel -like $_ }).Count -gt 0) { continue }
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, $item.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
             $count++
