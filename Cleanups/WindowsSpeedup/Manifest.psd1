@@ -14,14 +14,11 @@
         # and Dell Command Update / Dell Update (DellCommandUpdate, UpdateService).
         '*DSA*',
         '*Driver*Support*',
-        # Dell Command Update only - NOT a broad '*Dell*Update*' (that would also
-        # protect the SupportAssist auto-update task this manifest disables).
+        # Dell SupportAssist installs Dell drivers too; the engine protects it everywhere.
         '*Dell Command*Update*',
         '*DellCommandUpdate*',
         '*Dell*CommandUpdate*',
         '*Dell Update*',
-        # Recovery tool stays (needed for OS recovery), SupportAssist proper does not.
-        '*SupportAssist OS Recovery*',
         # kDrive 4.0.4 waits for Windows notification registration before creating
         # its tray icon; disabling this per-user service breaks normal launches.
         'WpnUserService*',
@@ -49,17 +46,19 @@
         'CWAUpdaterService',
         'WSearch'
     )
-    VisualEffects     = $true
+    # Animations off, font smoothing and thumbnails kept. VisualFXSetting 3 = "Custom".
+    VisualEffects     = @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 3; Type = 'DWord'; Reason = 'Visual effects: custom' },
+        @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'UserPreferencesMask'; Value = @(144, 18, 7, 128, 16, 0, 0, 0); Type = 'Binary'; Reason = 'Turn menu, tooltip and window animations off' },
+        @{ Path = 'HKCU:\Control Panel\Desktop\WindowMetrics'; Name = 'MinAnimate'; Value = '0'; Type = 'String'; Reason = 'No minimize/maximize animation' },
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarAnimations'; Value = 0; Type = 'DWord'; Reason = 'No taskbar animations' }
+    )
 
     Services = @(
         # --- Balanced (safe) services ---
         @{ Name = 'DiagTrack'; Reason = 'Microsoft Connected User Experiences and Telemetry'; Profile = 'Balanced' },
-        @{ Name = 'SupportAssistAgent'; Reason = 'Dell SupportAssist agent'; Profile = 'Balanced' },
-        @{ Name = 'DellTechHub'; Reason = 'Dell TechHub'; Profile = 'Balanced' },
-        @{ Name = 'DellClientManagementService'; Reason = 'Dell Client Management Service'; Profile = 'Balanced' },
         @{ Name = 'Dell Digital Delivery Services'; Reason = 'Dell Digital Delivery Services'; Profile = 'Balanced' },
         @{ Name = 'DellPairService'; Reason = 'Dell Pair Service'; Profile = 'Balanced' },
-        @{ Name = 'Dell SupportAssist Remediation'; Reason = 'Dell SupportAssist Remediation'; Profile = 'Balanced' },
         @{ Name = 'SystemUsageReportSvc_QUEENCREEK'; Reason = 'Intel System Usage Report (telemetry)'; Profile = 'Balanced' },
         @{ Name = 'dptftcs'; Reason = 'Intel Dynamic Tuning Technology Telemetry'; Profile = 'Balanced' },
         @{ Name = 'ESRV_SVC_QUEENCREEK'; Reason = 'Intel Energy Server Service (telemetry)'; Profile = 'Balanced' },
@@ -110,47 +109,42 @@
         @{ NamePattern = 'CDPUserSvc_*'; Reason = 'Connected Devices Platform per-user service (Phone Link/cross-device triggers)'; Profile = 'Maximum'; Risky = $true },
         @{ Name = 'ClickToRunSvc'; Reason = 'Microsoft Office Click-to-Run background service'; Profile = 'Maximum' },
         @{ Name = 'CmService'; Reason = 'Windows container manager service'; Profile = 'Maximum' },
-        @{ Name = 'csc_vpnagent'; Reason = 'Cisco Secure Client VPN agent (manual unless VPN always-on is required)'; Profile = 'Maximum'; Risky = $true },
-        @{ Name = 'CtxsDPS'; Reason = 'Citrix Device Posture service (manual unless always required)'; Profile = 'Maximum'; Risky = $true },
         @{ Name = 'CWAUpdaterService'; Reason = 'Citrix Workspace updater service'; Profile = 'Maximum'; Risky = $true },
         @{ Name = 'Killer Network Service'; Reason = 'Killer suite background service (driver still works)'; Profile = 'Maximum' },
-        @{ NamePattern = 'cbdhsvc_*'; Reason = 'Cloud Store background service (OneDrive/Store sync helper)'; Profile = 'Maximum' },
+        @{ NamePattern = 'cbdhsvc_*'; Reason = 'Clipboard history/cloud clipboard per-user service'; Profile = 'Maximum' },
         @{ Name = 'Spooler'; Reason = 'Print Spooler (enable only if you print)'; Profile = 'Maximum'; Risky = $true },
         @{ Name = 'WSearch'; Reason = 'Windows Search indexing service (maximum performance profile)'; Profile = 'Maximum'; Risky = $true },
 
         # --- Marvin700 WindowsTweaks_Services additions (Disabled) ---
-        @{ Name = 'WpcMonSvc'; Reason = 'Windows PushToInstall Service (telemetry)'; Profile = 'Balanced' },
+        @{ Name = 'WpcMonSvc'; Reason = 'Parental Controls service (on demand)'; Profile = 'Balanced' },
         @{ Name = 'SharedRealitySvc'; Reason = 'Shared Reality Service (telemetry)'; Profile = 'Balanced' },
-        @{ Name = 'autotimesvc'; Reason = 'Auto Time Service'; Profile = 'Balanced' },
-        @{ Name = 'wisvc'; Reason = 'Windows Insiders Service'; Profile = 'Balanced' },
+        @{ Name = 'autotimesvc'; Reason = 'Cellular Time service'; Profile = 'Balanced' },
+        @{ Name = 'wisvc'; Reason = 'Windows Insider service'; Profile = 'Balanced' },
         # Known-bad: Intel LMS (Local Management Service, part of Intel AMT/CSME
         # tooling on vPro machines). Ships listening on all interfaces historically;
         # affected by AMT vulnerabilities (CVE-2017-5689). Winutil ships a dedicated
         # "Disable Intel MM (vPro LMS)" tweak. Only exists on machines with Intel
         # AMT - absent elsewhere, so the exact-name probe simply finds nothing.
         @{ Name = 'LMS'; Reason = 'Intel Local Management Service (AMT/vPro tooling, known vulnerable - Winutil removes it)'; Profile = 'Balanced' },
-        @{ Name = 'SDRSVC'; Reason = 'System Restore Service (set point)'; Profile = 'Balanced' },
+        @{ Name = 'SDRSVC'; Reason = 'Windows Backup service (System Restore is not affected)'; Profile = 'Balanced' },
         @{ Name = 'MixedRealityOpenXRSvc'; Reason = 'Mixed Reality OpenXR Service'; Profile = 'Balanced' },
         @{ Name = 'WalletService'; Reason = 'Wallet Service'; Profile = 'Balanced' },
         @{ Name = 'SmsRouter'; Reason = 'SMS Router Service'; Profile = 'Balanced' },
         @{ Name = 'MicrosoftEdgeElevationService'; Reason = 'Microsoft Edge Elevation Service'; Profile = 'Balanced' },
         @{ Name = 'RetailDemo'; Reason = 'Retail Demo Service'; Profile = 'Balanced' },
         @{ Name = 'MessagingService'; Reason = 'Messaging Service'; Profile = 'Balanced' },
-        @{ Name = 'diagsvc'; Reason = 'Diagnostic Hub Service'; Profile = 'Balanced' },
+        @{ Name = 'diagsvc'; Reason = 'Diagnostic Execution service'; Profile = 'Balanced' },
         @{ Name = 'WerSvc'; Reason = 'Windows Error Reporting Service'; Profile = 'Balanced' },
         @{ Name = 'wercplsupport'; Reason = 'Windows Error Reporting Control Panel Help'; Profile = 'Balanced' },
-        @{ Name = 'SEMgrSvc'; Reason = 'SEMgr Service'; Profile = 'Balanced' },
-        @{ Name = 'ScDeviceEnum'; Reason = 'Scanner Device Enumeration Service'; Profile = 'Balanced' },
-        @{ Name = 'TabletInputService'; Reason = 'Tablet Input Service'; Profile = 'Balanced' },
-        @{ Name = 'icssvc'; Reason = 'Internet Connection Sharing Service'; Profile = 'Balanced' },
-        @{ Name = 'OneSyncSvc'; Reason = 'OneSync Service'; Profile = 'Balanced' },
+        @{ Name = 'SEMgrSvc'; Reason = 'Payments and NFC/SE Manager'; Profile = 'Balanced' },
+        @{ Name = 'TabletInputService'; Reason = 'Touch keyboard and handwriting service'; Profile = 'Balanced' },
+        @{ Name = 'icssvc'; Reason = 'Windows Mobile Hotspot service'; Profile = 'Balanced' },
+        @{ Name = 'OneSyncSvc'; Reason = 'Mail, contacts and calendar sync host'; Profile = 'Balanced' },
 
         # --- Marvin700 WindowsTweaks_Services additions (Manual) ---
         @{ Name = 'BITS'; Reason = 'Background Intelligent Transfer Service (on-demand)'; Profile = 'Balanced' },
-        @{ Name = 'SCardSvr'; Reason = 'Smart Card Service'; Profile = 'Balanced' },
-        @{ Name = 'WbioSrvc'; Reason = 'Windows Biometric Service (fingerprint/facial)'; Profile = 'Balanced' },
         @{ Name = 'WMPNetworkSvc'; Reason = 'Windows Media Player Network Sharing Service'; Profile = 'Balanced' },
-        @{ Name = 'WpnService'; Reason = 'Windows Push Notification Services (WNS)'; Profile = 'Balanced' }
+        @{ Name = 'WpnService'; Reason = 'Windows push notifications (apps stop showing toasts)'; Profile = 'Maximum'; Risky = $true }
     )
 
     Tasks = @(
@@ -166,7 +160,6 @@
         @{ Path = '\'; Name = 'USER_ESRV_SVC_QUEENCREEK'; Reason = 'Intel ESRV per-user task'; Profile = 'Balanced' },
         @{ Path = '\Intel\'; Name = 'Intel Telemetry 3'; Reason = 'Intel telemetry scheduled task'; Profile = 'Balanced' },
         @{ Path = '\'; Name = 'RNIdle Task'; Reason = 'Killer/Rivet Networks idle helper task'; Profile = 'Balanced' },
-        @{ Path = '\'; Name = 'Dell SupportAssistAgent AutoUpdate'; Reason = 'Dell SupportAssist auto-update task'; Profile = 'Balanced' },
         @{ Path = '\'; NamePattern = 'MicrosoftEdgeUpdateTaskMachineCore*'; Reason = 'Microsoft Edge updater core task'; Profile = 'Balanced' },
         @{ Path = '\'; NamePattern = 'MicrosoftEdgeUpdateTaskMachineUA*'; Reason = 'Microsoft Edge updater task'; Profile = 'Balanced' },
         @{ Path = '\DropboxSystem\DropboxUpdater\'; NamePattern = 'DropboxUpdaterTaskSystem*'; Reason = 'Dropbox updater scheduled task'; Profile = 'Balanced' },
@@ -192,20 +185,20 @@
         @{ Path = '\Intel\'; NamePattern = '*'; Reason = 'All non-protected Intel scheduled tasks (Intel DSA* tasks are protected - required for driver updates)'; Profile = 'Maximum' },
 
         # --- Marvin700 WindowsTweaks_Tasks additions ---
-        @{ Path = '\'; Name = 'Proxy'; Reason = 'Autochk Proxy'; Profile = 'Balanced' },
-        @{ Path = '\'; Name = 'Consolidator'; Reason = 'CEIP Consolidator'; Profile = 'Balanced' },
-        @{ Path = '\'; Name = 'KernelCeipTask'; Reason = 'CEIP KernelCeipTask'; Profile = 'Balanced' },
-        @{ Path = '\'; Name = 'Uploader'; Reason = 'CEIP Uploader'; Profile = 'Balanced' },
-        @{ Path = '\'; Name = 'UsbCeip'; Reason = 'CEIP UsbCeip'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Autochk\'; Name = 'Proxy'; Reason = 'Autochk Proxy'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'Consolidator'; Reason = 'CEIP Consolidator'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'KernelCeipTask'; Reason = 'CEIP KernelCeipTask'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'Uploader'; Reason = 'CEIP Uploader'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'UsbCeip'; Reason = 'CEIP UsbCeip'; Profile = 'Balanced' },
         @{ Path = '\Microsoft\Windows\DiskDiagnostic\'; Name = 'Microsoft-Windows-DiskDiagnosticDataCollector'; Reason = 'Disk Diagnostic'; Profile = 'Balanced' },
         @{ Path = '\Microsoft\Windows\Maps\'; NamePattern = 'MapsToastTask'; Reason = 'Maps Toast'; Profile = 'Balanced' },
         @{ Path = '\Microsoft\Windows\Maps\'; NamePattern = 'MapsUpdateTask'; Reason = 'Maps Update'; Profile = 'Balanced' },
         @{ Path = '\Microsoft\Windows\Shell\'; NamePattern = 'FamilySafetyMonitor'; Reason = 'Family Safety Monitor'; Profile = 'Balanced' },
         @{ Path = '\Microsoft\Windows\Shell\'; NamePattern = 'FamilySafetyRefreshTask'; Reason = 'Family Safety Refresh'; Profile = 'Balanced' },
         @{ Path = '\Microsoft\Windows\Shell\'; NamePattern = 'FamilySafetyUpload'; Reason = 'Family Safety Upload'; Profile = 'Balanced' },
-        @{ Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'FODCleanupTask'; Reason = 'Feature-on-Demand Cleanup Task'; Profile = 'Balanced' },
-        @{ Path = '\Microsoft\Windows\AppCompat\'; Name = 'ProgramDataUpdater'; Reason = 'AppCompat ProgramDataUpdater'; Profile = 'Balanced' },
-        @{ Path = '\Microsoft\Windows\AppCompat\'; Name = 'StartupAppTask'; Reason = 'AppCompat StartupAppTask'; Profile = 'Balanced' }
+        @{ Path = '\Microsoft\Windows\Application Experience\'; Name = 'ProgramDataUpdater'; Reason = 'Application inventory telemetry'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Application Experience\'; NamePattern = 'Microsoft Compatibility Appraiser*'; Reason = 'Compatibility telemetry (a classic source of CPU and disk spikes)'; Profile = 'Balanced' },
+        @{ Path = '\Microsoft\Windows\Application Experience\'; Name = 'StartupAppTask'; Reason = 'Startup app scan'; Profile = 'Balanced' }
     )
 
     RunAutoruns = @(
@@ -262,7 +255,7 @@
         @{ PackageFamilyPattern = 'Microsoft.OneDrive.Photos_*'; Name = 'State'; DisableValue = 1; Reason = 'OneDrive Photos startup task' },
         @{ PackageFamilyPattern = 'Microsoft.Windows.Photos_*'; Name = 'State'; DisableValue = 1; Reason = 'Photos startup task' },
         @{ PackageFamilyPattern = 'Microsoft.WindowsTerminal_*'; Name = 'State'; DisableValue = 1; Reason = 'Windows Terminal startup task' },
-        @{ PackageFamilyPattern = 'AppUp.IntelArcSoftware_*'; Name = 'State'; DisableValue = 1; Reason = 'Intel Graphics tray startup task (protected: WpnUserService dependency — disabling causes kDrive tray-icon hang)' },
+        @{ PackageFamilyPattern = 'AppUp.IntelArcSoftware_*'; Name = 'State'; DisableValue = 1; Reason = 'Intel Graphics tray startup task (protected: WpnUserService dependency - disabling causes kDrive tray-icon hang)' },
         @{ PackageFamilyPattern = 'AppUp.IntelGraphicsExperience_*'; Name = 'State'; DisableValue = 1; Reason = 'Intel Graphics tray startup task (older package)' },
         @{ PackageFamilyPattern = 'Microsoft.M365Companions_*'; Name = 'State'; DisableValue = 1; Reason = 'Microsoft 365 companion startup tasks' },
         @{ PackageFamilyPattern = 'Microsoft.CommandPalette_*'; Name = 'State'; DisableValue = 1; Reason = 'Command Palette startup task' },
@@ -290,8 +283,6 @@
     ProcessStops = @(
         @{ Name = 'Discord'; Reason = 'Discord user app' },
         @{ Name = 'slack'; Reason = 'Slack user app' },
-        @{ Name = 'ms-teams'; Reason = 'Microsoft Teams user app' },
-        @{ Name = 'Teams'; Reason = 'Classic Teams process name variant' },
         @{ Name = 'Docker Desktop'; Reason = 'Docker Desktop GUI process' },
         @{ Name = 'Dropbox'; Reason = 'Dropbox desktop process' },
         @{ Name = 'OneDrive'; Reason = 'OneDrive desktop process' },

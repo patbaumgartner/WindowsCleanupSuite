@@ -26,7 +26,6 @@ param()
 
 . (Join-Path $PSScriptRoot '..\..\Core\CleanupEngine.ps1')
 
-$manifest   = Get-SuiteManifest -CleanupName 'WindowsSpeedup'
 $backupRoot = Get-SuiteBackupRoot -CleanupName 'WindowsSpeedup'
 $isAdmin    = Test-SuiteIsAdmin
 
@@ -36,41 +35,14 @@ if (-not $isAdmin -and -not $WhatIfPreference) {
 }
 
 if (-not (Test-Path $backupRoot)) {
-    Write-Error "Backup folder not found: $backupRoot - run the disable scripts first."
+    # Nothing was ever changed, so there is nothing to restore - not an error.
+    Write-Host "  No backups found in $backupRoot - nothing to restore."
     return
 }
 
-$startTypeMap = @{ 2 = 'Automatic'; 3 = 'Manual'; 4 = 'Disabled' }
-
-# --- Services -----------------------------------------------------------------
-foreach ($record in @(Get-SuiteBackupRecords -BackupRoot $backupRoot | Where-Object { $_.Type -eq 'Service' })) {
-    # try/catch + ErrorAction Stop: a missing service is EXPECTED (e.g. an updater
-    # removed since the backup) - SilentlyContinue would still leave error records
-    # behind that the outer restore tool counts as failures.
-    $svc = $null
-    try { $svc = Get-Service -Name $record.Name -ErrorAction Stop } catch { $svc = $null }
-    if (-not $svc) { Write-Warning "  Service '$($record.Name)' not found - skipping"; continue }
-
-    # Older backups store StartType as a STRING - cast before the int-keyed map lookup.
-    $st = 0
-    if (-not [int]::TryParse([string]$record.StartType, [ref]$st) -or -not $startTypeMap.ContainsKey($st)) {
-        Write-Warning "  Unknown start type value '$($record.StartType)' for $($record.Name) - skipping"
-        continue
-    }
-    $startType = $startTypeMap[$st]
-
-    if (-not $PSCmdlet.ShouldProcess($record.Name, "Restore start type to $startType")) {
-        Write-Host "  [service] Would restore: $($record.Name) -> $startType"
-        continue
-    }
-
-    try {
-        Set-Service -Name $record.Name -StartupType $startType -ErrorAction Stop
-        Write-Host "  [service] Restored: $($record.Name) -> $startType"
-    } catch {
-        Write-Error "  [service] Failed to restore $($record.Name): $($_.Exception.Message)"
-    }
-}
+Restore-SuiteServiceRecords -BackupRoot $backupRoot -Preview:$WhatIfPreference
+# Registry records: visual effects (older backups used visual_effects_desktop.json, see below).
+Restore-SuiteRegistryRecords -BackupRoot $backupRoot -Preview:$WhatIfPreference
 
 # --- Scheduled tasks ------------------------------------------------------------
 foreach ($record in @(Get-SuiteBackupRecords -BackupRoot $backupRoot | Where-Object { $_.Type -eq 'Task' })) {

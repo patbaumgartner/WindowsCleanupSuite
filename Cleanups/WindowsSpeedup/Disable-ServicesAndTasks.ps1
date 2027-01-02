@@ -18,7 +18,7 @@
       - Startup/versioned app updater tasks are matched by their executable path.
       - Already-running heavy/background apps and already-Manual but still-running
         services are stopped.
-      - Visual effects are set to best-performance (font smoothing kept).
+      - Animations are turned off (font smoothing and thumbnails are kept).
 
     Protected components (Intel Driver & Support Assistant, DSA tasks, etc.) are
     NEVER modified, in any profile or mode. Requires Administrator for service
@@ -75,7 +75,7 @@ if ($Quick -and -not $WhatIfPreference) {
 
 $manifest   = Get-SuiteManifest -CleanupName 'WindowsSpeedup'
 $backupRoot = Get-SuiteBackupRoot -CleanupName 'WindowsSpeedup'
-$isAdmin    = Test-SuiteIsAdmin
+$isAdmin    = Test-SuiteMayWrite
 
 if (-not $isAdmin -and -not $WhatIfPreference) {
     Write-Error 'This script must be run as Administrator (service changes require elevation).'
@@ -85,22 +85,22 @@ if (-not $isAdmin -and -not $WhatIfPreference) {
 function Disable-SuiteService {
     param([psobject]$Entry)
 
-    $matches = @()
+    $found = @()
     if ($Quick -and -not $Entry.NamePattern) {
         # -Quick: probe the exact service name directly instead of enumerating all services.
-        try { $matches = @(Get-Service -Name $Entry.Name -ErrorAction Stop) } catch { $matches = @() }
+        try { $found = @(Get-Service -Name $Entry.Name -ErrorAction Stop) } catch { $found = @() }
     } elseif ($Entry.NamePattern) {
-        $matches = @(Get-SuiteCachedServices | Where-Object { $_.Name -like $Entry.NamePattern })
+        $found = @(Get-SuiteCachedServices | Where-Object { $_.Name -like $Entry.NamePattern })
     } else {
-        $matches = @(Get-SuiteCachedServices | Where-Object { $_.Name -eq $Entry.Name })
+        $found = @(Get-SuiteCachedServices | Where-Object { $_.Name -eq $Entry.Name })
     }
 
-    if (-not $matches.Count) {
+    if (-not $found.Count) {
         Write-Host "  [service] No matches: $(Get-SuiteEntryLabel -Entry $Entry) - $($Entry.Reason)"
         return
     }
 
-    foreach ($svc in $matches) {
+    foreach ($svc in $found) {
         if (Test-SuiteIsProtected -Name $svc.Name -Manifest $manifest) {
             Write-Host "  [service] Skipped (Protected): $($svc.Name) - $($Entry.Reason)"
             continue
@@ -114,6 +114,12 @@ function Disable-SuiteService {
             continue
         }
 
+        # Never loosen what the user disabled, never touch boot/system drivers (0/1).
+        if ([int]$start -gt 3 -or [int]$start -lt 2) {
+            Write-Host "  [service] Already stricter or driver (start type $start): $($svc.Name)"
+            continue
+        }
+
         $alreadyManual = ([int]$start -eq 3)
         $isRunning = ($svc.Status -eq 'Running')
         if ($alreadyManual -and -not $isRunning) {
@@ -122,21 +128,22 @@ function Disable-SuiteService {
         }
 
         if (-not $PSCmdlet.ShouldProcess($svc.Name, "Set start type to Manual and stop ($($Entry.Reason))")) {
-            Write-Host "  [service] Would disable: $($svc.Name) - $($Entry.Reason)"
+            Write-Host "  [service] Would set to Manual: $($svc.Name) - $($Entry.Reason)"
             continue
         }
 
         if (-not $alreadyManual) {
             New-SuiteBackupFile -BackupRoot $backupRoot -FileName "svc_$($svc.Name).txt" -Record @{
-                Type = 'Service'; Name = $svc.Name; StartType = [int]$start; Reason = $Entry.Reason
-            }
+                Type = 'Service'; Name = $svc.Name; StartType = [int]$start
+                DelayedAutostart = (Get-SuiteServiceDelayedStart -Name $svc.Name); Reason = $Entry.Reason
+            } | Out-Null
             try {
                 Set-Service -Name $svc.Name -StartupType Manual -ErrorAction Stop
-                Write-Host "  [service] Disabled: $($svc.Name) - $($Entry.Reason)"
+                Write-Host "  [service] Set to Manual: $($svc.Name) - $($Entry.Reason)"
             } catch {
                 try {
                     Set-ItemProperty -Path $regPath -Name 'Start' -Value 3 -Type DWord -ErrorAction Stop
-                    Write-Host "  [service] Disabled via registry: $($svc.Name) - $($Entry.Reason)"
+                    Write-Host "  [service] Set to Manual via registry: $($svc.Name) - $($Entry.Reason)"
                 } catch {
                     Write-Warning "  [service] Failed to change $($svc.Name): $($_.Exception.Message)"
                 }
@@ -162,20 +169,21 @@ foreach ($entry in @($manifest.Services)) {
         continue
     }
     if (-not (Test-SuiteEntryRiskyAllowed -Entry $entry -AllowRisky:$AllowRisky)) {
-        Write-Host "  [service] Skipped (Risky - pass -AllowRisky): $($entry.Name) - $($entry.Reason)"
+        Write-Host "  [service] Skipped (Risky - pass -AllowRisky): $(Get-SuiteEntryLabel -Entry $entry) - $($entry.Reason)"
         continue
     }
     Disable-SuiteService -Entry $entry
 }
 
+$handledTasks = @{}
 function Disable-SuiteScheduledTask {
     param([psobject]$Entry)
 
-    $matches = @()
+    $found = @()
     $path = $null
     if ($Quick -and -not $Entry.NamePattern) {
         # -Quick: probe the exact task path\name directly instead of enumerating all tasks.
-        try { $matches = @(Get-ScheduledTask -TaskName $Entry.Name -TaskPath $Entry.Path -ErrorAction Stop) } catch { $matches = @() }
+        try { $found = @(Get-ScheduledTask -TaskName $Entry.Name -TaskPath $Entry.Path -ErrorAction Stop) } catch { $found = @() }
     } elseif ($Entry.NamePattern) {
         if ($Entry.PathPattern) {
             $path = $Entry.PathPattern
@@ -183,19 +191,28 @@ function Disable-SuiteScheduledTask {
             $path = $Entry.Path
         }
         $allTasks = @(Get-SuiteCachedTasks)
-        $matches = @($allTasks | Where-Object { $_.TaskName -like $Entry.NamePattern -and (-not $path -or $_.TaskPath -eq $path) })
+        $found = @($allTasks | Where-Object { $_.TaskName -like $Entry.NamePattern -and (-not $path -or $_.TaskPath -like $path) })
     } else {
-        $matches = @(Get-SuiteCachedTasks | Where-Object { $_.TaskName -eq $Entry.Name -and $_.TaskPath -eq $Entry.Path })
+        $found = @(Get-SuiteCachedTasks | Where-Object { $_.TaskName -eq $Entry.Name -and $_.TaskPath -eq $Entry.Path })
     }
 
-    if (-not $matches.Count) {
+    if (-not $found.Count) {
         Write-Host "  [task]    No matches: $(Get-SuiteEntryLabel -Entry $Entry) - $($Entry.Reason)"
         return
     }
 
-    foreach ($task in $matches) {
+    foreach ($task in $found) {
+        # Several manifest rows can match the same task.
+        $identity = "$($task.TaskPath)$($task.TaskName)"
+        if ($handledTasks.ContainsKey($identity)) { continue }
+        $handledTasks[$identity] = $true
         if (Test-SuiteTaskProtected -TaskPath $task.TaskPath -TaskName $task.TaskName -Manifest $manifest) {
             Write-Host "  [task]    Skipped (Protected): $($task.TaskPath)$($task.TaskName) - $($Entry.Reason)"
+            continue
+        }
+
+        if ([string]$task.State -eq 'Disabled') {
+            Write-Host "  [task]    Already disabled: $($task.TaskPath)$($task.TaskName)"
             continue
         }
 
@@ -204,10 +221,10 @@ function Disable-SuiteScheduledTask {
             continue
         }
 
-        New-SuiteBackupFile -BackupRoot $backupRoot -FileName "task_$(Get-SuiteSafeFileName $task.TaskName).txt" -Record @{
+        New-SuiteBackupFile -BackupRoot $backupRoot -FileName "task_$(Get-SuiteSafeFileName "$($task.TaskPath)$($task.TaskName)").txt" -Record @{
             Type = 'Task'; TaskPath = $task.TaskPath; TaskName = $task.TaskName
-            State = $task.State; Enabled = [bool]$task.Settings.Enabled; Reason = $Entry.Reason
-        }
+            State = [string]$task.State; Enabled = $true; Reason = $Entry.Reason
+        } | Out-Null
 
         try {
             Disable-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop | Out-Null
@@ -221,7 +238,7 @@ function Disable-SuiteScheduledTask {
 foreach ($entry in @($manifest.Tasks)) {
     if (-not (Test-SuiteEntryApplies -Entry $entry -Profile $Profile)) { continue }
     if (-not (Test-SuiteEntryRiskyAllowed -Entry $entry -AllowRisky:$AllowRisky)) {
-        Write-Host "  [task]    Skipped (Risky - pass -AllowRisky): $($entry.Name) - $($entry.Reason)"
+        Write-Host "  [task]    Skipped (Risky - pass -AllowRisky): $(Get-SuiteEntryLabel -Entry $entry) - $($entry.Reason)"
         continue
     }
     Disable-SuiteScheduledTask -Entry $entry
@@ -302,7 +319,7 @@ function Disable-SuiteRunAutorun {
 
         New-SuiteBackupFile -BackupRoot $backupRoot -FileName "run_$(Get-SuiteSafeFileName $name).txt" -Record @{
             Type = 'RunAutorun'; Path = $Entry.Path; Name = $name; Value = $value; Reason = $Entry.Reason
-        }
+        } | Out-Null
 
         try {
             Remove-ItemProperty -Path $Entry.Path -Name $name -ErrorAction Stop
@@ -347,8 +364,12 @@ function Disable-SuiteStartupApproved {
         # Get-ItemProperty | Select-Object would turn REG_BINARY into Object[] on
         # PS 5.1, making the byte[] check fail for every entry. Use the provider.
         $currentValue = Get-WCSRegistryBinaryValue -Path $Entry.Path -Name $name
-        if ($null -ne $currentValue -and -not (Test-WCSStartupDisabledFlag -Value $currentValue)) {
+        if (Test-WCSStartupDisabledFlag -Value $currentValue) {
             Write-Host "  [startup] Already disabled: $name"
+            continue
+        }
+        if ($null -eq $currentValue -and -not (Test-SuiteRunValueExists -Name $name)) {
+            Write-Host "  [startup] Not installed: $name"
             continue
         }
 
@@ -361,7 +382,7 @@ function Disable-SuiteStartupApproved {
             Type = 'StartupApproved'; Path = $Entry.Path; Name = $name
             ValueBase64 = if ($null -eq $currentValue) { '' } else { [Convert]::ToBase64String($currentValue) }
             Existed = ($null -ne $currentValue); Reason = $Entry.Reason
-        }
+        } | Out-Null
 
         try {
             if (-not (Test-Path $Entry.Path)) { New-Item -Path $Entry.Path -Force | Out-Null }
@@ -451,7 +472,7 @@ function Disable-SuiteAppModelStartup {
         UserEnabledStartupOnceExists = [bool]$hasUserEnabled
         LastDisabledTime = if ($hasLastDisabled) { [string]$current.LastDisabledTime } else { '' }
         LastDisabledTimeExists = [bool]$hasLastDisabled
-    }
+    } | Out-Null
 
     try {
         Set-ItemProperty -Path $taskPath -Name $taskName -Value $disableValue -Type DWord -ErrorAction Stop
@@ -507,31 +528,8 @@ if (-not $SkipProcessStops) {
     }
 }
 
-if ($manifest.VisualEffects) {
-    $desktopKey = 'HKCU:\Control Panel\Desktop'
-    $visualBackupFile = Join-Path $backupRoot 'visual_effects_desktop.json'
-    if (-not $PSCmdlet.ShouldProcess('Visual Effects', 'Set to best-performance mode')) {
-        Write-Host "  [visual]  Would set visual effects to best performance (font smoothing kept)"
-    } else {
-        $desktopProps = Get-ItemProperty -Path $desktopKey -ErrorAction SilentlyContinue
-        $visualBackup = [ordered]@{
-            Path = $desktopKey
-            VisualFXSetting = if ($desktopProps -and $desktopProps.VisualFXSetting -ne $null) { [string]$desktopProps.VisualFXSetting } else { '' }
-            VisualFXSettingExists = [bool]($desktopProps -and $desktopProps.PSObject.Properties.Name -contains 'VisualFXSetting')
-            DragFullWindows = if ($desktopProps -and $desktopProps.DragFullWindows -ne $null) { [string]$desktopProps.DragFullWindows } else { '' }
-            DragFullWindowsExists = [bool]($desktopProps -and $desktopProps.PSObject.Properties.Name -contains 'DragFullWindows')
-            FontSmoothing = if ($desktopProps -and $desktopProps.FontSmoothing -ne $null) { [string]$desktopProps.FontSmoothing } else { '' }
-            FontSmoothingExists = [bool]($desktopProps -and $desktopProps.PSObject.Properties.Name -contains 'FontSmoothing')
-        }
-        # Preserve the ORIGINAL visual-effects backup across repeated runs.
-        if (-not (Test-Path $visualBackupFile)) {
-            Set-Content -Path $visualBackupFile -Value (ConvertTo-Json -InputObject $visualBackup -Depth 2) -Encoding UTF8
-        }
-        Set-ItemProperty -Path $desktopKey -Name 'VisualFXSetting' -Value 3 -Type DWord
-        Set-ItemProperty -Path $desktopKey -Name 'DragFullWindows' -Value 0 -Type String
-        Set-ItemProperty -Path $desktopKey -Name 'FontSmoothing' -Value 2 -Type String
-        Write-Host '  [visual]  Set visual effects to best performance (font smoothing kept)'
-    }
+foreach ($entry in @($manifest.VisualEffects)) {
+    Set-WCSRegistryEntry -Entry $entry -BackupRoot $backupRoot -Type $entry.Type
 }
 
 Write-Host ''
