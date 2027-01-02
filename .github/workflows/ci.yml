@@ -8,52 +8,58 @@ on:
   schedule:
     - cron: '0 3 * * 1'  # weekly snapshot builds
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  validate:
+  test:
+    name: ${{ matrix.suite }} (${{ matrix.shell }})
     runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]   # Windows PowerShell 5.1 and PowerShell 7
+        suite: [Suite, Unit, Smoke]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run tests
+        shell: pwsh
+        env:
+          TEST_SHELL: ${{ matrix.shell }}
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          & $env:TEST_SHELL -NoProfile -ExecutionPolicy Bypass -File "Tests\Invoke-$($env:TEST_SUITE)Tests.ps1"
+          exit $LASTEXITCODE
 
-      - name: Validate PowerShell syntax (parse all .ps1/.psd1)
+  lint:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: PSScriptAnalyzer (errors fail the build)
         shell: pwsh
         run: |
-          $bad = 0
-          foreach ($f in (Get-ChildItem -Path . -Recurse -File -Include '*.ps1', '*.psd1' -ErrorAction SilentlyContinue)) {
-            $tokens = $null; $errors = $null
-            try { [System.Management.Automation.Language.Parser]::ParseInput((Get-Content -Raw $f.FullName -ErrorAction Stop), [ref]$tokens, [ref]$errors) }
-            catch { Write-Host "PARSE ERROR: $($f.FullName): $($_.Exception.Message)"; $bad++ }
-            $es = @($errors | Where-Object { $null -ne $_ })
-            if ($es.Count) { Write-Host "SYNTAX ERRORS in $($f.FullName): $($es -join '; ')"; $bad++ }
-          }
-          if ($bad -gt 0) { Write-Host "$bad file(s) with parse errors"; exit 1 }
-          Write-Host "All files parse OK"
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Install-Module PSScriptAnalyzer -Scope CurrentUser -Force }
+          $findings = @(Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error)
+          $findings | Format-Table ScriptName, Line, RuleName, Message -AutoSize -Wrap | Out-String -Width 200 | Write-Host
+          if ($findings.Count) { exit 1 }
 
-      - name: Parse with Windows PowerShell 5.1 parser (legacy shell compat)
-        shell: pwsh
-        run: |
-          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          if (Test-Path $ps51) {
-            & $ps51 -NoProfile -ExecutionPolicy Bypass -File Tests\Invoke-PS51ParseCheck.ps1
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          } else {
-            Write-Host 'Windows PowerShell 5.1 not present on this runner - skipping'
-          }
-
-      - name: Run structural tests
-        shell: pwsh
-        run: pwsh -NoProfile -File Tests\Invoke-SuiteTests.ps1
-
-      - name: Run structural tests (Windows PowerShell 5.1 runtime)
-        shell: pwsh
-        run: |
-          # Parsing alone cannot catch 5.1 RUNTIME differences - run the safe suite too.
-          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          if (Test-Path $ps51) {
-            & $ps51 -NoProfile -ExecutionPolicy Bypass -File Tests\Invoke-SuiteTests.ps1
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          } else {
-            Write-Host 'Windows PowerShell 5.1 not present on this runner - skipping'
-          }
+  # Branch protection requires a check with this name: keep it.
+  validate:
+    needs: [test, lint]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All tests and the linter passed
+        env:
+          TESTS: ${{ needs.test.result }}
+          LINT: ${{ needs.lint.result }}
+        run: test "$TESTS" = success && test "$LINT" = success
 
   snapshot:
     needs: [validate]
@@ -66,13 +72,11 @@ jobs:
       - name: Create snapshot archive
         shell: pwsh
         run: |
-          $shortSha = "${{ github.sha }}".Substring(0, 8)
+          $shortSha = $env:GITHUB_SHA.Substring(0, 8)
           $zip = "WindowsCleanupSuite-snapshot-$shortSha.zip"
-          # Compress-Archive flattens all entries to file names (even with
-          # relative paths), so same-named files like the 14 Manifest.psd1
-          # collide. New-WCSZip keeps the directory structure via .NET ZipFile.
+          # New-WCSZip keeps the folder structure; Compress-Archive does not.
           . .\Tools\New-WCSZip.ps1
-          $count = New-WCSZip -DestinationPath $zip -ExcludeDirNames '.git', 'Logs', 'Backups'
+          $count = New-WCSZip -DestinationPath $zip
           Write-Host "Created $zip with $count files ($((Get-Item $zip).Length) bytes)"
           Get-FileHash -Path $zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $([System.IO.Path]::GetFileName($zip))" } | Set-Content "$zip.SHA256" -Encoding ASCII
           Get-ChildItem $zip, "$zip.SHA256"
