@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    DNS reset is not reversible - no restore actions.
+    Nothing to restore: the cleanup only flushes a cache and sets Windows defaults.
 
 .PARAMETER WhatIf
     Preview mode.
@@ -9,4 +9,4 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param()
 
-Write-Host 'DNSReset: DNS cache reset is not reversible - no restore actions.'
+Write-Host 'DNSReset: nothing to restore (cache flush and Windows default TCP settings).'
