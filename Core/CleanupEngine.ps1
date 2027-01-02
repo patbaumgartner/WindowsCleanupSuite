@@ -20,6 +20,12 @@ function Test-SuiteIsAdmin {
     return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Test-SuiteMayWrite {
+    # Admin gate for machine-wide settings. A preview passes as well: it has to show what an
+    # elevated run would do, and it only reads.
+    return ($WhatIfPreference -or (Test-SuiteIsAdmin))
+}
+
 function Get-SuiteManifest {
     param(
         [Parameter(Mandatory = $true)]
@@ -34,12 +40,52 @@ function Get-SuiteManifest {
             Select-Object -ExpandProperty Name)
         throw "Manifest not found: $manifestPath (available cleanups: $($available -join ', '))"
     }
-    return Import-PowerShellDataFile -Path $manifestPath
+    $manifest = Import-PowerShellDataFile -Path $manifestPath
+    # Personal exclusions apply to every cleanup on top of the built-in protection.
+    $manifest.ProtectedPatterns = @($manifest.ProtectedPatterns) + @(Get-SuiteEssentialPatterns) + @(Get-SuiteUserProtectedPatterns)
+    return $manifest
+}
+
+function Get-SuiteEssentialPatterns {
+    <# Needed to connect, sign in and get driver updates: off limits in every cleanup and level. #>
+    return @(
+        # VPN clients: FortiClient (its service is called FA_Scheduler), Cisco, others
+        'FA_Scheduler', '*Forti*', '*vpnagent*', 'csc_*', '*Cisco Secure Client*', '*AnyConnect*',
+        '*PanGPS*', '*WireGuard*', '*openvpn*', '*tailscale*',
+        # Built-in Windows VPN (IKEv2, L2TP, SSTP), Wi-Fi and 802.1X
+        'RasMan', 'RasAuto', 'SstpSvc', 'IKEEXT', 'PolicyAgent', 'RemoteAccess', 'TapiSrv', 'iphlpsvc',
+        'EapHost', 'WlanSvc', 'dot3svc',
+        # Sign-in: password, PIN, fingerprint, face, smart card, work and Microsoft accounts
+        'SamSs', 'Netlogon', 'KeyIso', 'VaultSvc', 'NgcSvc', 'NgcCtnrSvc', 'WbioSrvc', 'wlidsvc', 'TokenBroker',
+        'CredentialEnrollmentManagerUserSvc*', 'SCardSvr', 'ScDeviceEnum', 'SCPolicySvc', 'CertPropSvc',
+        # Citrix checks the device during sign-in
+        'CtxsDPS',
+        # Driver and firmware updates
+        'DSAService', 'DSAUpdateService', 'DSATray*', 'DellClientManagementService', 'DellTechHub',
+        '*Dell Command*', '*DellCommandUpdate*', '*Dell*CommandUpdate*', '*Dell Update*', '*SupportAssist*'
+    )
+}
+
+function Get-SuiteUserProtectedPatterns {
+    <#
+        Names the user never wants touched (wildcards allowed): the "Protect" array of
+        Config\UserPreferences.json, or of the file passed to Run-Menu.ps1 -Config
+        (handed over in WCS_CONFIG so that the preview runspaces see it as well).
+    #>
+    $file = if ($env:WCS_CONFIG) { $env:WCS_CONFIG } else { Join-Path (Get-SuiteRoot) 'Config\UserPreferences.json' }
+    if (-not (Test-Path -LiteralPath $file)) { return @() }
+    try { $prefs = ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath $file -ErrorAction Stop) -ErrorAction Stop }
+    catch {
+        # Fail closed: ignoring an unreadable exclusion list could change protected items.
+        throw "Cannot read the protection list in '$file': $($_.Exception.Message)"
+    }
+    if ($null -eq $prefs -or $prefs.PSObject.Properties.Name -notcontains 'Protect') { return @() }
+    return @($prefs.Protect | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 }
 
 function Get-SuiteCleanupNames {
     # All cleanups in canonical run order (referenced by the menu topics).
-    return @('StartupBloat', 'WindowsSpeedup', 'InstalledSoftware', 'WindowsAI', 'Privacy', 'Browsers', 'Network', 'PrivacySettings', 'WindowsUpdates', 'OneDrive', 'ExtremeExtras', 'TempAndJunkFiles', 'PowerPlan', 'DNSReset')
+    return @('StartupBloat', 'WindowsSpeedup', 'InstalledSoftware', 'WindowsAI', 'Privacy', 'Browsers', 'Network', 'PrivacySettings', 'WindowsUpdates', 'OneDrive', 'DesktopTweaks', 'Gaming', 'ExtremeExtras', 'TempAndJunkFiles', 'PowerPlan', 'DNSReset')
 }
 
 function Test-SuiteEntryRiskyAllowed {
@@ -66,7 +112,7 @@ function Test-SuiteIsProtected {
 
     if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
     foreach ($pattern in @($Manifest.ProtectedPatterns)) {
-        if ($Name -like $pattern) { return $true }
+        if ($pattern -and $Name -like $pattern) { return $true }
     }
     return $false
 }
@@ -90,7 +136,7 @@ function Test-SuiteTaskProtected {
     if (Test-SuiteIsProtected -Name $TaskPath -Manifest $Manifest) { return $true }
     $identity = "$TaskPath$TaskName"
     foreach ($pattern in @($Manifest.ProtectedPatterns)) {
-        if ($identity -like $pattern) { return $true }
+        if ($pattern -and $identity -like $pattern) { return $true }
     }
     return $false
 }
@@ -98,7 +144,7 @@ function Test-SuiteTaskProtected {
 function Test-SuiteEntryApplies {
     # Entries without a 'Profile' key run in every profile.
     param([Parameter(Mandatory = $true)]$Entry, [Parameter(Mandatory = $true)][string]$Profile)
-    if ($Entry.Profile -eq $null) { return $true }
+    if ($null -eq $Entry.Profile) { return $true }
     return ($Entry.Profile -eq $Profile)
 }
 
@@ -186,22 +232,93 @@ function Get-WCSRegistryBinaryValue {
     return $null
 }
 
+function Get-WCSRegistryRaw {
+    <# Value + real registry kind. Get-ItemProperty hides the kind and expands
+       REG_EXPAND_SZ, so a restore based on it would change the original type. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    $missing = [pscustomobject]@{ Exists = $false; Value = $null; Kind = '' }
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($null -eq $key) { return $missing }
+    $valueName = if ($Name -eq '(default)') { '' } else { $Name }
+    try {
+        if (@($key.GetValueNames()) -notcontains $valueName) { return $missing }
+        $value = $key.GetValue($valueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [string]$key.GetValueKind($valueName)
+    } catch { return $missing } finally { $key.Close() }
+    return [pscustomobject]@{ Exists = $true; Value = $value; Kind = $kind }
+}
+
+function ConvertTo-WCSRegistryData {
+    <# Casts manifest/JSON data to the .NET type of the registry kind. #>
+    param($Value, [string]$Kind)
+    switch ($Kind) {
+        'Binary' {
+            if ($Value -is [string]) { return , [byte[]][Convert]::FromBase64String($Value) }
+            return , [byte[]]@($Value)
+        }
+        'MultiString' { return , [string[]]@($Value) }
+        'DWord' { return [int]$Value }
+        'QWord' { return [long]$Value }
+        default { return [string]$Value }
+    }
+}
+
+function Test-WCSRegistryDataEqual {
+    param($Left, $Right)
+    return ((@($Left) -join '|') -ceq (@($Right) -join '|'))
+}
+
+function New-WCSRegistryKey {
+    <# Creates a missing key; returns the topmost key that had to be created ('' = existed). #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (Test-Path -LiteralPath $Path) { return '' }
+    $created = $Path
+    $parent = Split-Path -Parent $Path
+    while ($parent -and -not (Test-Path -LiteralPath $parent)) { $created = $parent; $parent = Split-Path -Parent $parent }
+    New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
+    return $created
+}
+
+function Remove-WCSEmptyRegistryKey {
+    <# Removes a key tree only when it holds no values at all. #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $keys = @(Get-Item -LiteralPath $Path) + @(Get-ChildItem -LiteralPath $Path -Recurse -ErrorAction SilentlyContinue)
+    if (@($keys | Where-Object { $_.ValueCount -gt 0 }).Count) { return }
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 function New-WCSStartupDisabledFlag {
     # StartupApproved flags are 12-byte values: byte 0 = 2 enabled / 3 disabled,
-    # bytes 1..11 = the timestamp Task Manager writes when toggling the entry.
+    # the last 8 bytes = the timestamp Task Manager writes when toggling the entry.
     param([byte[]]$Existing)
     $flag = New-Object byte[] 12
     if ($null -ne $Existing -and $Existing.Length -ge 12) {
         [Array]::Copy($Existing, 0, $flag, 0, 12)
     }
-    $flag[0] = 3
+    # Keep the other flag bits (6 -> 7); a missing flag becomes the usual 3.
+    $flag[0] = [byte](([int]$flag[0] -bor 3))
     return $flag
 }
 
 function Test-WCSStartupDisabledFlag {
     param([byte[]]$Value)
     if ($null -eq $Value -or $Value.Length -eq 0) { return $false }
-    return ([int]$Value[0] -ne 2)
+    # Bit 0 is the "disabled" bit: 2 and 6 are enabled, 3 and 7 are disabled.
+    return (([int]$Value[0] -band 1) -eq 1)
+}
+
+function Test-SuiteRunValueExists {
+    # Is there an auto-start entry of that name for this user or this machine?
+    param([Parameter(Mandatory = $true)][string]$Name)
+    foreach ($key in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')) {
+        if (@((Get-Item -Path $key -ErrorAction SilentlyContinue).Property) -contains $Name) { return $true }
+    }
+    return $false
 }
 
 function Get-WCSRunStartupApprovedPath {
@@ -376,46 +493,48 @@ function Invoke-SuiteRegistryEntry {
                 continue
             }
             $needsAdmin = ($Entry.RequiresAdmin -eq $true) -or ($key -like 'HKLM:*')
-            if ($needsAdmin -and -not (Test-SuiteIsAdmin)) {
+            if ($needsAdmin -and -not (Test-SuiteMayWrite)) {
                 Write-Host "  [reg]     Skipped (Admin): $key\$name - $($Entry.Reason)"
                 continue
             }
 
-            $prev = $null; $had = $false
-            try {
-                $prop = Get-ItemProperty -Path $key -Name $name -ErrorAction Stop
-                $prev = $prop.$name; $had = $true
-            } catch { $had = $false }
+            $type = if ($Entry.Type) { [string]$Entry.Type } else { 'DWord' }
+            $current = Get-WCSRegistryRaw -Path $key -Name $name
+            $had = $current.Exists
+            $prev = $current.Value
+            $newValue = ConvertTo-WCSRegistryData -Value $Entry.Value -Kind $type
 
-            # Nothing to do when the value already matches - skip backup+mutation so
+            # A service row (Services\<name>\Start) must never create a phantom service
+            # and never loosen a start type the user made stricter (4 -> 3).
+            if ($name -eq 'Start' -and $key -match '\\Services\\[^\\]+$') {
+                if (-not $had) { Write-Host "  [reg]     Not installed: $key - $($Entry.Reason)"; continue }
+                if ([int]$prev -gt [int]$newValue) { Write-Host "  [reg]     Already stricter: $key\$name = $prev"; continue }
+            }
+
+            # Nothing to do when value AND kind already match - skip backup+mutation so
             # repeated (e.g. scheduled) runs stay clean and never churn backups.
-            if ($had -and ([string]$prev -eq [string]$Entry.Value)) {
+            if ($had -and $current.Kind -eq $type -and (Test-WCSRegistryDataEqual $prev $newValue)) {
                 Write-Host "  [reg]     Already set: $key\$name = $($Entry.Value)"
+                continue
+            }
+
+            if ($Preview) {
+                Write-Host "  [reg]     Would set: $key\$name = $($Entry.Value) ($type) - $($Entry.Reason)"
                 continue
             }
 
             # PreviousType = the kind of the OLD value (ValueType is the NEW kind);
             # restore must use the old kind or a changed type would be restored wrong.
-            $prevType = if ($had) { Get-WCSRegistryType $prev } else { '' }
-
-            if (-not $Preview) {
+            $prevType = $current.Kind
+            try {
+                $createdKey = New-WCSRegistryKey -Path $key
                 $safeKey = ($key -replace '^[^:]*:', '') -replace '[\\/:*?"<>| ]', '_'
                 New-SuiteBackupFile -BackupRoot $BackupRoot -FileName "reg_${safeKey}_$(Get-SuiteSafeFileName $name).json" -Record @{
                     Type = 'Registry'; RegistryKey = $key; Name = $name
                     HadPrevious = [bool]$had; PreviousValue = $prev; PreviousType = $prevType
-                    NewValue = $Entry.Value; ValueType = $Entry.Type; Reason = $Entry.Reason
-                }
-            }
-
-            if ($Preview) {
-                Write-Host "  [reg]     Would set: $key\$name = $($Entry.Value) ($($Entry.Type)) - $($Entry.Reason)"
-                continue
-            }
-
-            try {
-                if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-                $type = if ($Entry.Type) { $Entry.Type } else { 'DWord' }
-                Set-ItemProperty -Path $key -Name $name -Value $Entry.Value -Type $type -ErrorAction Stop
+                    NewValue = $Entry.Value; ValueType = $type; CreatedKey = $createdKey; Reason = $Entry.Reason
+                } | Out-Null
+                Set-ItemProperty -LiteralPath $key -Name $name -Value $newValue -Type $type -ErrorAction Stop
                 Write-Host "  [reg]     Set: $key\$name = $($Entry.Value) - $($Entry.Reason)"
                 if ($Entry.StopService) {
                     $svcName = Split-Path -Leaf $key
@@ -431,33 +550,51 @@ function Invoke-SuiteRegistryEntry {
 }
 
 function Restore-SuiteRegistryRecords {
+    <#
+        Restores every Type='Registry' record of one cleanup. Two record shapes exist:
+          Invoke-SuiteRegistryEntry: RegistryKey, HadPrevious, PreviousValue, PreviousType
+          Set-WCSRegistryEntry:      Path, OldExists, OldValue, OldType
+    #>
     param(
         [Parameter(Mandatory = $true)][string]$BackupRoot,
         [bool]$Preview = $false
     )
+    $createdKeys = @()
+    $isAdmin = Test-SuiteMayWrite
     foreach ($record in @(Get-SuiteBackupRecords -BackupRoot $BackupRoot | Where-Object { $_.Type -eq 'Registry' })) {
-        if (-not $record.RegistryKey -or -not $record.Name) { Write-Warning 'Malformed backup record'; continue }
-        if ($Preview) {
-            Write-Host "  [reg]     Would restore: $($record.RegistryKey)\$($record.Name)"
+        $props = @($record.PSObject.Properties.Name)
+        $path = if ($record.RegistryKey) { [string]$record.RegistryKey } else { [string]$record.Path }
+        $name = [string]$record.Name
+        if (-not $path -or -not $name) { Write-Warning '  Malformed registry backup record - skipping'; continue }
+        if ($Preview) { Write-Host "  [reg]     Would restore: $path\$name"; continue }
+        if (-not $isAdmin -and $path -match '^HKLM:|HKEY_LOCAL_MACHINE|HKEY_USERS') {
+            Write-Host "  [reg]     Skipped (Admin): $path\$name"
             continue
         }
+
+        if ($props -contains 'OldExists') {
+            $had = [bool]$record.OldExists; $value = $record.OldValue; $kind = [string]$record.OldType
+        } else {
+            $had = [bool]$record.HadPrevious -and $null -ne $record.PreviousValue; $value = $record.PreviousValue
+            # ValueType (the NEW kind) is only a best-effort fallback for older backups.
+            $kind = if ($record.PreviousType) { [string]$record.PreviousType } else { [string]$record.ValueType }
+        }
         try {
-            if (-not (Test-Path $record.RegistryKey)) { New-Item -Path $record.RegistryKey -Force | Out-Null }
-            if ($record.HadPrevious -and $null -ne $record.PreviousValue) {
-                # Prefer the recorded kind of the OLD value; ValueType (the NEW kind)
-                # is only a best-effort fallback for older backups.
-                $type = 'DWord'
-                if ($record.PSObject.Properties.Name -contains 'PreviousType' -and $record.PreviousType) { $type = [string]$record.PreviousType }
-                elseif ($record.ValueType) { $type = [string]$record.ValueType }
-                Set-ItemProperty -Path $record.RegistryKey -Name $record.Name -Value $record.PreviousValue -Type $type -ErrorAction Stop
-            } else {
-                Remove-ItemProperty -Path $record.RegistryKey -Name $record.Name -ErrorAction SilentlyContinue
+            if ($had) {
+                if (-not $kind) { $kind = Get-WCSRegistryType $value }
+                New-WCSRegistryKey -Path $path | Out-Null
+                Set-ItemProperty -LiteralPath $path -Name $name -Value (ConvertTo-WCSRegistryData -Value $value -Kind $kind) -Type $kind -ErrorAction Stop
+            } elseif ((Get-WCSRegistryRaw -Path $path -Name $name).Exists) {
+                Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop
             }
-            Write-Host "  [reg]     Restored: $($record.RegistryKey)\$($record.Name)"
+            if ($record.CreatedKey) { $createdKeys += [string]$record.CreatedKey }
+            Write-Host "  [reg]     Restored: $path\$name"
         } catch {
-            Write-Error "  [reg]     Restore failed: $($record.RegistryKey)\$($record.Name) - $($_.Exception.Message)"
+            Write-Error "  [reg]     Restore failed: $path\$name - $($_.Exception.Message)"
         }
     }
+    # Keys the suite created are removed again once nothing is left inside them.
+    foreach ($key in @($createdKeys | Sort-Object -Unique)) { Remove-WCSEmptyRegistryKey -Path $key }
 }
 
 function Invoke-SuiteServiceEntry {
@@ -475,21 +612,21 @@ function Invoke-SuiteServiceEntry {
         return
     }
 
-    $matches = @()
+    $services = @()
     if ($Entry.NamePattern) {
-        $matches = @(Get-SuiteCachedServices | Where-Object { $_.Name -like $Entry.NamePattern })
+        $services = @(Get-SuiteCachedServices | Where-Object { $_.Name -like $Entry.NamePattern })
     } else {
-        $matches = @(Get-SuiteCachedServices | Where-Object { $_.Name -eq $Entry.Name })
+        $services = @(Get-SuiteCachedServices | Where-Object { $_.Name -eq $Entry.Name })
     }
-    if (-not $matches.Count) {
+    if (-not $services.Count) {
         Write-Host "  [service] No matches: $(Get-SuiteEntryLabel -Entry $Entry) - $($Entry.Reason)"
         return
     }
 
     $modeValue = switch ($Mode) { 'Disabled' { 4 } 'Manual' { 3 } 'Automatic' { 2 } default { 3 } }
 
-    foreach ($svc in $matches) {
-        if (Test-SuiteIsProtected -Name $svc.Name -Manifest $manifest) {
+    foreach ($svc in $services) {
+        if (Test-SuiteIsProtected -Name $svc.Name -Manifest $Manifest) {
             Write-Host "  [service] Skipped (Protected): $($svc.Name) - $($Entry.Reason)"
             continue
         }
@@ -504,15 +641,26 @@ function Invoke-SuiteServiceEntry {
             Write-Host "  [service] Already ${Mode}: $($svc.Name) - $($Entry.Reason)"
             continue
         }
+        # Never loosen what the user made stricter (Disabled -> Manual) and never
+        # touch boot/system start drivers (0/1).
+        if ($Mode -ne 'Automatic' -and ([int]$start -gt $modeValue -or [int]$start -lt 2)) {
+            Write-Host "  [service] Already stricter or driver (start type $start): $($svc.Name)"
+            continue
+        }
 
         if ($Preview) {
             Write-Host "  [service] Would set: $($svc.Name) -> $Mode - $($Entry.Reason)"
             continue
         }
+        if (-not (Test-SuiteMayWrite)) {
+            Write-Host "  [service] Skipped (Admin): $($svc.Name) - $($Entry.Reason)"
+            continue
+        }
 
         New-SuiteBackupFile -BackupRoot $BackupRoot -FileName "svc_$($svc.Name).txt" -Record @{
-            Type = 'Service'; Name = $svc.Name; StartType = [int]$start; Reason = $Entry.Reason
-        }
+            Type = 'Service'; Name = $svc.Name; StartType = [int]$start
+            DelayedAutostart = (Get-SuiteServiceDelayedStart -Name $svc.Name); Reason = $Entry.Reason
+        } | Out-Null
 
         try {
             Set-Service -Name $svc.Name -StartupType $Mode -ErrorAction Stop
@@ -530,22 +678,45 @@ function Invoke-SuiteServiceEntry {
     }
 }
 
+function Get-SuiteServiceDelayedStart {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $raw = Get-WCSRegistryRaw -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -Name 'DelayedAutostart'
+    return [bool]($raw.Exists -and [int]$raw.Value -eq 1)
+}
+
 function Restore-SuiteServiceRecords {
+    <# Restores the original start type of every Type='Service' record of one cleanup. #>
     param(
         [Parameter(Mandatory = $true)][string]$BackupRoot,
         [bool]$Preview = $false
     )
+    $startTypeMap = @{ 2 = 'Automatic'; 3 = 'Manual'; 4 = 'Disabled' }
+    $isAdmin = Test-SuiteMayWrite
     foreach ($record in @(Get-SuiteBackupRecords -BackupRoot $BackupRoot | Where-Object { $_.Type -eq 'Service' })) {
         if (-not $record.Name) { continue }
-        if ($Preview) {
-            Write-Host "  [service] Would restore start type: $($record.Name) -> $($record.StartType)"
+        # Older backups store StartType as a STRING - parse before the int-keyed lookup.
+        $st = 0
+        if (-not [int]::TryParse([string]$record.StartType, [ref]$st) -or -not $startTypeMap.ContainsKey($st)) {
+            Write-Warning "  [service] Unknown start type '$($record.StartType)' for $($record.Name) - skipping"
             continue
         }
+        $mode = $startTypeMap[$st]
+        if ($Preview) {
+            Write-Host "  [service] Would restore start type: $($record.Name) -> $mode"
+            continue
+        }
+        if (-not $isAdmin) { Write-Host "  [service] Skipped (Admin): $($record.Name)"; continue }
+        # A missing service is expected (the app was uninstalled since the backup).
+        $svc = $null
+        try { $svc = Get-Service -Name $record.Name -ErrorAction Stop } catch { $svc = $null }
+        if (-not $svc) { Write-Host "  [service] Not installed: $($record.Name) - nothing to restore"; continue }
         try {
-            $mode = switch ([int]$record.StartType) { 2 { 'Automatic' } 3 { 'Manual' } 4 { 'Disabled' } default { 'Manual' } }
             # -ErrorAction Stop: with SilentlyContinue an access-denied would still
             # print 'Restored' - success must only be reported after a real success.
             Set-Service -Name $record.Name -StartupType $mode -ErrorAction Stop
+            if ($record.DelayedAutostart -eq $true) {
+                Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($record.Name)" -Name 'DelayedAutostart' -Value 1 -Type DWord -ErrorAction Stop
+            }
             Write-Host "  [service] Restored: $($record.Name) -> $mode"
         } catch {
             Write-Error "  [service] Restore failed: $($record.Name) - $($_.Exception.Message)"
@@ -557,18 +728,8 @@ function Restore-SuiteServiceRecords {
 
 function Get-WCSRegistryValue {
     param([Parameter(Mandatory = $true)]$Entry)
-
-    try {
-        # NOTE: must be .($Entry.Name) - a chained .$Entry.Name parses as
-        # (($result).$Entry).Name, i.e. a member named after the hashtable -> always $null.
-        $value = (Get-ItemProperty -Path $Entry.Path -Name $Entry.Name -ErrorAction Stop).($Entry.Name)
-        if ($null -eq $value) {
-            return [pscustomobject]@{ Exists = $false; Value = $null; Type = '' }
-        }
-        return [pscustomobject]@{ Exists = $true; Value = $value; Type = (Get-WCSRegistryType $value) }
-    } catch {
-        return [pscustomobject]@{ Exists = $false; Value = $null; Type = '' }
-    }
+    $raw = Get-WCSRegistryRaw -Path $Entry.Path -Name $Entry.Name
+    return [pscustomobject]@{ Exists = $raw.Exists; Value = $raw.Value; Type = $raw.Kind }
 }
 
 function Get-WCSRegistryType {
@@ -587,6 +748,7 @@ function Set-WCSRegistryEntry {
         Records: Type='Registry', OldExists, OldValue, OldType, Path, Name, Reason.
         Restorable by Restore-<Cleanup>.ps1 (filters on Type='Registry').
     #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)]$Entry,
         [Parameter(Mandatory = $true)][string]$BackupRoot,
@@ -597,67 +759,49 @@ function Set-WCSRegistryEntry {
         [string]$Type
     )
 
-    $current = Get-WCSRegistryValue -Entry $Entry
-    $isSame = $false
-    if ($current.Exists) {
-        $isSame = ($current.Value -eq $Entry.Value)
+    # Determine the value type: explicit -Type (validated), else $Entry.Type,
+    # else inferred from the value. Never read $Type when unbound - see param note.
+    $type = ''
+    if ($PSBoundParameters.ContainsKey('Type')) {
+        $type = [string]$PSBoundParameters['Type']
+        if ($type -notin @('DWord', 'String', 'QWord', 'ExpandString', 'MultiString', 'Binary')) {
+            Write-Warning "  [reg]     Invalid -Type '$type' for $($Entry.Path)\$($Entry.Name) - inferring from value instead"
+            $type = ''
+        }
     }
+    if ([string]::IsNullOrWhiteSpace($type)) {
+        if ($Entry -is [System.Collections.IDictionary]) { if ($Entry.Contains('Type')) { $type = [string]$Entry['Type'] } }
+        elseif ($null -ne $Entry.PSObject.Properties['Type']) { $type = [string]$Entry.PSObject.Properties['Type'].Value }
+    }
+    if ([string]::IsNullOrWhiteSpace($type)) { $type = Get-WCSRegistryType $Entry.Value }
+    $newValue = ConvertTo-WCSRegistryData -Value $Entry.Value -Kind $type
 
-    if ($isSame) {
+    $current = Get-WCSRegistryValue -Entry $Entry
+    if ($current.Exists -and $current.Type -eq $type -and (Test-WCSRegistryDataEqual $current.Value $newValue)) {
         Write-Host "  [reg]     Already set: $($Entry.Path)\$($Entry.Name) = $($Entry.Value)"
         return
     }
 
     if (-not $PSCmdlet.ShouldProcess("$($Entry.Path)\$($Entry.Name)", "Set $($Entry.Name) = $($Entry.Value) - $($Entry.Reason)")) {
-        Write-Host "  [reg]     Would set: $($Entry.Path)\$($Entry.Name) = $($Entry.Value)"
+        Write-Host "  [reg]     Would set: $($Entry.Path)\$($Entry.Name) = $($Entry.Value) - $($Entry.Reason)"
+        return
+    }
+    if ($Entry.Path -match '^HKLM:|HKEY_LOCAL_MACHINE|HKEY_USERS' -and -not (Test-SuiteMayWrite)) {
+        Write-Host "  [reg]     Skipped (Admin): $($Entry.Path)\$($Entry.Name) - $($Entry.Reason)"
         return
     }
 
-    # NOTE: compute old value/type BEFORE the hashtable - `(if ...)` (statement in
-    # parentheses) parses as a command invocation and throws at runtime:
-    # "The term 'if' is not recognized" on PS 5.1 AND 7.x. Only $(if ...) is safe.
-    $oldValue = $null
-    $oldType = ''
-    if ($current.Exists) {
-        if ($current.Value -is [byte[]]) { $oldValue = [Convert]::ToBase64String($current.Value) } else { $oldValue = $current.Value }
-        $oldType = Get-WCSRegistryType $current.Value
-    }
-    $fileName = "reg_$(Get-SuiteSafeFileName "$($Entry.Path)\$($Entry.Name)").txt"
-    New-SuiteBackupFile -BackupRoot $BackupRoot -FileName $fileName -Record @{
-        Type = 'Registry'
-        Path = $Entry.Path
-        Name = $Entry.Name
-        OldExists = [bool]$current.Exists
-        OldValue = $oldValue
-        OldType = $oldType
-        NewValue = $Entry.Value
-        Reason = $Entry.Reason
-    }
-
+    $oldValue = $current.Value
+    if ($oldValue -is [byte[]]) { $oldValue = [Convert]::ToBase64String($oldValue) }
     try {
-        # Create the KEY only when the key itself is missing - the value may not
-        # exist yet while the key does ("A key in this path already exists").
-        if (-not (Test-Path -LiteralPath $Entry.Path)) {
-            New-Item -Path $Entry.Path -Force -ErrorAction Stop | Out-Null
-        }
-        # Determine the value type: explicit -Type (validated), else $Entry.Type,
-        # else inferred from the value. Never read $Type when unbound - see param note.
-        $type = ''
-        if ($PSBoundParameters.ContainsKey('Type')) {
-            $type = [string]$PSBoundParameters['Type']
-            if ($type -notin @('DWord', 'String', 'QWord', 'ExpandString', 'MultiString', 'Binary')) {
-                Write-Warning "  [reg]     Invalid -Type '$type' for $($Entry.Path)\$($Entry.Name) - inferring from value instead"
-                $type = ''
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($type)) {
-            $entryType = $null
-            if ($Entry -is [System.Collections.IDictionary]) { if ($Entry.Contains('Type')) { $entryType = $Entry['Type'] } }
-            elseif ($null -ne $Entry.PSObject.Properties['Type']) { $entryType = $Entry.PSObject.Properties['Type'].Value }
-            if (-not [string]::IsNullOrWhiteSpace([string]$entryType)) { $type = [string]$entryType }
-        }
-        if ([string]::IsNullOrWhiteSpace($type)) { $type = Get-WCSRegistryType $Entry.Value }
-        Set-ItemProperty -Path $Entry.Path -Name $Entry.Name -Value $Entry.Value -Type $type -ErrorAction Stop
+        $createdKey = New-WCSRegistryKey -Path $Entry.Path
+        $fileName = "reg_$(Get-SuiteSafeFileName "$($Entry.Path)\$($Entry.Name)").txt"
+        New-SuiteBackupFile -BackupRoot $BackupRoot -FileName $fileName -Record @{
+            Type = 'Registry'; Path = $Entry.Path; Name = $Entry.Name
+            OldExists = [bool]$current.Exists; OldValue = $oldValue; OldType = $current.Type
+            NewValue = $Entry.Value; CreatedKey = $createdKey; Reason = $Entry.Reason
+        } | Out-Null
+        Set-ItemProperty -LiteralPath $Entry.Path -Name $Entry.Name -Value $newValue -Type $type -ErrorAction Stop
         Write-Host "  [reg]     Set: $($Entry.Path)\$($Entry.Name) = $($Entry.Value) ($type)"
     } catch {
         Write-Error "  [reg]     Failed: $($Entry.Path)\$($Entry.Name) - $($_.Exception.Message)"
@@ -745,28 +889,3 @@ function Get-SuiteBackupReview {
     }
     return $rows
 }
-
-function Restore-WCSRegistryRecordValue {
-    <#
-        Restores a registry value from a backup record produced by Set-WCSRegistryEntry
-        (Type='Registry', OldExists, OldValue, OldType). Returns $true when restored.
-    #>
-    # NOTE: untyped on purpose - callers pass records from Get-SuiteBackupRecords,
-    # which are PSCustomObject (ConvertFrom-Json); a [hashtable] constraint would
-    # fail parameter binding at runtime.
-    param([Parameter(Mandatory = $true)]$Record)
-
-    if (-not $Record.OldExists) { return $false }
-    $value = $Record.OldValue
-    if ($Record.OldType -eq 'Binary' -and $value -isnot $null -and $value -is [string]) {
-        $value = [byte[]][Convert]::FromBase64String($value)
-    }
-    $oldType = [string]$Record.OldType
-    if (-not [string]::IsNullOrWhiteSpace($oldType)) {
-        Set-ItemProperty -Path $Record.Path -Name $Record.Name -Value $value -Type $oldType -ErrorAction Stop
-    } else {
-        Set-ItemProperty -Path $Record.Path -Name $Record.Name -Value $value -ErrorAction Stop
-    }
-    return $true
-}
-
