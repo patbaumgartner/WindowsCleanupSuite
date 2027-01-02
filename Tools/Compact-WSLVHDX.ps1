@@ -93,8 +93,8 @@ function Write-WCSCompactLog {
 
 function Test-WCSRanInsideWSL {
     $here = (Get-Location).Path
-    if ($here -like '\\wsl.localhost\*') { return $true }
-    if ($PSCommandPath -like '\\wsl.localhost\*') { return $true }
+    if ($here -match '^(Microsoft\.PowerShell\.Core\\FileSystem::)?\\\\wsl(\.localhost|\$)\\') { return $true }
+    if ($PSCommandPath -match '^\\\\wsl(\.localhost|\$)\\') { return $true }
     return $false
 }
 
