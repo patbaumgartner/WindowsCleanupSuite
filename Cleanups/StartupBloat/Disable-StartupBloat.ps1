@@ -33,7 +33,7 @@ param()
 
 $manifest   = Get-SuiteManifest -CleanupName 'StartupBloat'
 $backupRoot = Get-SuiteBackupRoot -CleanupName 'StartupBloat'
-$isAdmin    = Test-SuiteIsAdmin
+$isAdmin    = Test-SuiteMayWrite
 
 function Disable-SuiteAutoStartName {
     param(
@@ -65,7 +65,8 @@ function Disable-SuiteAutoStartName {
 
     $originalFlag = $null
     if ($canOverlay) { $originalFlag = Get-WCSRegistryBinaryValue -Path $overlayPath -Name $Name }
-    $flagEnabled = $canOverlay -and ($null -eq $originalFlag -or -not (Test-WCSStartupDisabledFlag -Value $originalFlag))
+    # No Run entry and no flag: the app is not installed, so there is nothing to switch off.
+    $flagEnabled = $canOverlay -and ($runExists -or $null -ne $originalFlag) -and -not (Test-WCSStartupDisabledFlag -Value $originalFlag)
     $canRemoveRun = $runExists -and ($Target.Hive -ne 'HKLM' -or $isAdmin)
 
     if (-not $runExists -and -not $flagEnabled) {
@@ -87,7 +88,7 @@ function Disable-SuiteAutoStartName {
             Type = 'StartupApprovedFlag'; Path = $overlayPath; Name = $Name
             ValueBase64 = if ($null -eq $originalFlag) { '' } else { [Convert]::ToBase64String($originalFlag) }
             Existed = ($null -ne $originalFlag); Reason = $label
-        }
+        } | Out-Null
         try {
             if (-not (Test-Path $overlayPath)) { New-Item -Path $overlayPath -Force | Out-Null }
             Set-ItemProperty -Path $overlayPath -Name $Name -Value (New-WCSStartupDisabledFlag -Existing $originalFlag) -Type Binary -ErrorAction Stop
@@ -103,7 +104,7 @@ function Disable-SuiteAutoStartName {
         if ($null -ne $value) {
             New-SuiteBackupFile -BackupRoot $backupRoot -FileName "$($Target.Hive)_$(Get-SuiteSafeFileName $Name).txt" -Record @{
                 Hive = $Target.Hive; Path = $runPath; Name = $Name; Value = $value
-            }
+            } | Out-Null
         }
         try {
             Remove-ItemProperty -Path $runPath -Name $Name -ErrorAction Stop
@@ -266,7 +267,7 @@ foreach ($entry in @($manifest.StartupFolders)) {
             New-SuiteBackupFile -BackupRoot $backupRoot -FileName "startupshortcut_$($entry.Scope)_$(Get-SuiteSafeFileName $file.Name).json" -Record @{
                 Type = 'StartupShortcut'; Scope = $entry.Scope; Name = $file.Name
                 SourcePath = $file.FullName; BackupPath = $dest; Reason = $entry.NamePattern
-            }
+            } | Out-Null
             Move-Item -LiteralPath $file.FullName -Destination $dest -ErrorAction Stop
             Write-Host "  Moved StartupFolder shortcut: $($file.Name)"
         } catch {
