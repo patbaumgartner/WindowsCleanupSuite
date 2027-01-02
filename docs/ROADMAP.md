@@ -1,7 +1,8 @@
 # Roadmap and handover
 
 Open work after 1.5.0, written for whoever continues, including an agent session that
-starts without any history. State: 2027-01-02, branch `release/1.5.0`. Check the facts
+starts without any history. State: 2027-01-02, merged to `main`,
+not released. Check the facts
 below against the code before relying on them, and delete an item when it is done.
 
 ## Rules to keep
@@ -148,11 +149,11 @@ window. Start with preview only.
 
 Blocked on the owner's laptop test (item 1, levels 1 and 2).
 
-1. Open a pull request from `release/1.5.0` to `main` and wait for `validate`.
-2. Replace "Unreleased" with the date in the `## [1.5.0]` heading of `CHANGELOG.md`. Keep the
+1. In a pull request, replace "Unreleased" with the date in the `## [1.5.0]` heading of `CHANGELOG.md`. Keep the
    version in the heading: `release.yml` reads that section and compares the tag to `VERSION`.
-3. After the merge, push the tag `v1.5.0`. This publishes the release.
-4. Run the one-line launcher from the README and check that it installs 1.5.0.
+   Wait for `validate`. The repository allows rebase merges only.
+2. After the merge, push the tag `v1.5.0`. This publishes the release.
+3. Run the one-line launcher from the README and check that it installs 1.5.0.
 
 **Decision for the owner:** two machine inventories (`Audit/*-20261120.csv`) were deleted, but
 they remain in the git history and under the tag `v1.4.0`. Removing them means rewriting
