@@ -1,18 +1,13 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Structural tests for the WindowsCleanupSuite (read-only).
+    Structural tests for the WindowsCleanupSuite (read-only, runs no cleanup).
 
 .DESCRIPTION
-    1. Parses every .ps1 file in the project (Parser::ParseInput).
-    2. Verifies each cleanup has a Manifest.psd1, Disable and Restore scripts
-       (7 original + 3 new data-driven + 4 menu-era cleanups).
-    3. Verifies manifests import and define ProtectedPatterns (DSA protected).
-    4. Verifies the menu-era cleanups pass the new schema checks (levels, entries).
-    5. Verifies extension manifests (TempAndJunkFiles, DNSReset).
-    6. Verifies menu/core/tools/docs files exist.
-    7. Menu smoke test: non-interactive preview (nothing changes).
-    8. Independence from the previous project (run-full-debloat, etc.).
+    Syntax, manifests, schema, wiring between catalog, engine and scripts, archive layout,
+    and source checks for safety rules that are hard to exercise. Behavior is covered by
+    Invoke-UnitTests.ps1, complete previews by Invoke-SmokeTests.ps1.
+    Invoke-AllTests.ps1 runs all of them.
 
 .EXAMPLE
     & 'WindowsCleanupSuite\Tests\Invoke-SuiteTests.ps1'
@@ -61,7 +56,7 @@ foreach ($file in @(Get-ChildItem -Path $SuiteRoot -Recurse -File -Include '*.ps
     if ($errors.Count -gt 0) {
         $detail = ($errors | Select-Object -First 1 | ForEach-Object { "$($_.Message) (line $($_.Extent.StartLine))" }) -join '; '
     }
-    $pass = $parseOk -and ($ast -ne $null) -and ($errors.Count -eq 0)
+    $pass = $parseOk -and ($null -ne $ast) -and ($errors.Count -eq 0)
     Test-SuiteCheck -Name "Parses: $(Split-Path -Leaf $file.FullName)" -Pass $pass -Detail $detail
 }
 
@@ -81,6 +76,8 @@ $expectedCleanups = @(
     @{ Cleanup = 'PrivacySettings';   Manifest = 'Manifest.psd1'; Disable = 'Disable-PrivacySettings.ps1';        Restore = 'Restore-PrivacySettings.ps1';        Protected = @('*DSA*', '*Driver*Support*') },
     @{ Cleanup = 'WindowsUpdates';    Manifest = 'Manifest.psd1'; Disable = 'Disable-WindowsUpdates.ps1';         Restore = 'Restore-WindowsUpdates.ps1';         Protected = @('*DSA*', '*Driver*Support*') },
     @{ Cleanup = 'OneDrive';          Manifest = 'Manifest.psd1'; Disable = 'Disable-OneDrive.ps1';               Restore = 'Restore-OneDrive.ps1';               Protected = @('*DSA*', '*Driver*Support*') },
+    @{ Cleanup = 'DesktopTweaks';     Manifest = 'Manifest.psd1'; Disable = 'Set-DesktopTweaks.ps1';              Restore = 'Restore-DesktopTweaks.ps1';          Protected = @('*DSA*', '*Driver*Support*') },
+    @{ Cleanup = 'Gaming';            Manifest = 'Manifest.psd1'; Disable = 'Disable-GameCapture.ps1';            Restore = 'Restore-Gaming.ps1';                 Protected = @('*DSA*', '*Driver*Support*') },
     @{ Cleanup = 'ExtremeExtras';     Manifest = 'Manifest.psd1'; Disable = 'Disable-ExtremeExtras.ps1';         Restore = 'Restore-ExtremeExtras.ps1';         Protected = @('*DSA*', '*Driver*Support*', 'WpnUserService*') }
 )
 
@@ -115,6 +112,7 @@ foreach ($expected in $expectedCleanups) {
             'WindowsUpdates'    { 'RegistryEntries' }
             'OneDrive'          { 'Entries' }
             'ExtremeExtras'     { 'Services' }
+            { $_ -in @('DesktopTweaks', 'Gaming') } { 'Entries' }
             default             { 'Services' }
         }
         $entries = @($manifest.$entriesKey | Where-Object { $null -ne $_ })
@@ -221,21 +219,26 @@ foreach ($cleanupName in $menuEraCleanups) {
 
 # --- 3b. Extension manifests ---------------------------------------------------------
 $tjManifest = Import-PowerShellDataFile -Path (Join-Path $SuiteRoot 'Cleanups\TempAndJunkFiles\Manifest.psd1')
-Test-SuiteCheck -Name 'Extension: TempAndJunkFiles has DiskCleanupSagerun' -Pass ([string]::IsNullOrWhiteSpace($tjManifest.DiskCleanupSagerun) -eq $false)
-Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans %LOCALAPPDATA%\Temp' -Pass ([bool](@($tjManifest.Directories) -like '%LOCALAPPDATA%\Temp'))
-Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans Chrome caches' -Pass ([bool](@($tjManifest.Directories) -like '*Chrome*Cache*').Count -ge 3)
-Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans Edge caches and NVIDIA DXCache' -Pass (
-    ([bool](@($tjManifest.Directories) -like '*Edge*Cache*').Count -ge 3) -and
-    (@($tjManifest.Directories) -contains '%APPDATA%\..\locallow\NVIDIA\DXCache'))
-$firefoxDirs = @($tjManifest.Directories | Where-Object { $_ -like '*Firefox*' })
-Test-SuiteCheck -Name 'Extension: TempAndJunkFiles cleans Firefox cache subdirectories but not profile state' -Pass (
-    ($firefoxDirs -like '*\cache2').Count -eq 1 -and
-    ($firefoxDirs -like '*\startupCache').Count -eq 1 -and
-    @($firefoxDirs | Where-Object { $_ -like '*\settings' -or $_ -like '*\safebrowsing' -or $_ -like '*\remote-settings' }).Count -eq 0)
+$tjPaths = @($tjManifest.Directories | ForEach-Object { [string]$_.Path })
+Test-SuiteCheck -Name 'TempAndJunkFiles: covers temp folders and Chrome/Edge/Firefox/NVIDIA caches' -Pass (
+    ($tjPaths -contains '%LOCALAPPDATA%\Temp') -and
+    (@($tjPaths -like '*Chrome*Cache*').Count -ge 3) -and
+    (@($tjPaths -like '*Edge*Cache*').Count -ge 3) -and
+    (@($tjPaths -like '*NVIDIA\DXCache').Count -ge 1) -and
+    (@($tjPaths -like '*Firefox*\cache2').Count -eq 1))
+Test-SuiteCheck -Name 'TempAndJunkFiles: no personal data, installer payloads or fixed drive letters' -Pass (
+    @($tjPaths | Where-Object { $_ -match 'Recycle|Downloads|History|Cookies|PSReadLine|Package Cache|safebrowsing|remote-settings|^[A-Za-z]:' }).Count -eq 0)
+Test-SuiteCheck -Name 'TempAndJunkFiles: temp folders keep recent files' -Pass (
+    @($tjManifest.Directories | Where-Object { $_.Path -match '(\\Temp|%TEMP%)$' -and $_.Path -notmatch 'WER' -and -not $_.MinAgeHours }).Count -eq 0)
+Test-SuiteCheck -Name 'TempAndJunkFiles: Disk Cleanup leaves Recycle Bin, Downloads and Windows.old alone' -Pass (
+    @($tjManifest.DiskCleanup.Handlers).Count -gt 0 -and
+    @($tjManifest.DiskCleanup.Handlers | Where-Object { $_ -match 'Recycle|Download(s)?Folder|Previous Installations' }).Count -eq 0)
 
 $dnsManifest = Import-PowerShellDataFile -Path (Join-Path $SuiteRoot 'Cleanups\DNSReset\Manifest.psd1')
-Test-SuiteCheck -Name 'Extension: DNSReset includes RSS tuning command' -Pass ([bool](@($dnsManifest.Commands) -like 'netsh int tcp set global rss=disabled'))
-Test-SuiteCheck -Name 'Extension: DNSReset includes autotuning restriction command' -Pass ([bool](@($dnsManifest.Commands) -like 'netsh int tcp set global autotuninglevel=restricted'))
+$dnsSafe = @($dnsManifest.Commands | ForEach-Object { $_.Command })
+Test-SuiteCheck -Name 'DNSReset: default commands never drop the connection or static IP settings' -Pass (
+    ($dnsSafe -contains 'ipconfig /flushdns') -and @($dnsSafe | Where-Object { $_ -match 'release|ip reset|winsock|rss=disabled|restricted' }).Count -eq 0)
+Test-SuiteCheck -Name 'DNSReset: network stack reset is a RiskyCommand' -Pass (@($dnsManifest.RiskyCommands | Where-Object { $_.Command -match 'reset' }).Count -eq 2)
 
 $powerManifest = Import-PowerShellDataFile -Path (Join-Path $SuiteRoot 'Cleanups\PowerPlan\Manifest.psd1')
 Test-SuiteCheck -Name 'Extension: PowerPlan has PowerPlans' -Pass (@($powerManifest.PowerPlans).Count -gt 0)
@@ -244,8 +247,8 @@ Test-SuiteCheck -Name 'Extension: PowerPlan has PowerPlans' -Pass (@($powerManif
 foreach ($rel in @(
     'Runners\Run-Menu.ps1',
     'Audit\Audit-State.ps1', 'Audit\Audit-InstalledSoftware.ps1', 'Audit\Audit-RunningServices.ps1', 'Audit\Check-SystemHealth.ps1', 'Audit\Perf-Snapshot.ps1',
-    'Tests\Invoke-SuiteTests.ps1', 'Tests\Invoke-PS51ParseCheck.ps1',
-    'Core\CleanupEngine.ps1', 'Core\WCS.Catalog.ps1', 'Core\WCS.Menu.ps1', 'Core\WCS.Updates.ps1', 'Core\WCS.Scheduler.ps1',
+    'Tests\Invoke-SuiteTests.ps1', 'Tests\Invoke-UnitTests.ps1', 'Tests\Invoke-SmokeTests.ps1', 'Tests\Invoke-AllTests.ps1', 'Tests\Invoke-PS51ParseCheck.ps1',
+    'Core\CleanupEngine.ps1', 'Core\WCS.Catalog.ps1', 'Core\WCS.UI.ps1', 'Core\WCS.Menu.ps1', 'Core\WCS.Updates.ps1', 'Core\WCS.Scheduler.ps1',
     'Tools\Restore-WCSBackup.ps1', 'Tools\Review-WCSBackup.ps1', 'Tools\New-WCSZip.ps1', 'Launcher.ps1',
     'Tools\Compact-WSLVHDX.ps1', 'Tools\Clear-WSLCaches.ps1', 'Tools\WSL-Caches.psd1',
     'LICENSE', 'CHANGELOG.md', 'VERSION', 'README.md'
@@ -289,14 +292,14 @@ Test-SuiteCheck -Name 'WindowsSpeedup Disable has -AllowRisky + risky gates (ser
 
 # --- 4c. Release/snapshot zip layout: New-WCSZip must preserve the structure -------
 # (Compress-Archive flattens all entries to file names - even with relative paths -
-#  so the 14 Manifest.psd1 would collide and the extracted suite would be unusable.)
+#  so the Manifest.psd1 files would collide and the extracted suite would be unusable.)
 . (Join-Path $SuiteRoot 'Tools\New-WCSZip.ps1')
 $zipTest = Join-Path ([System.IO.Path]::GetTempPath()) "wcs-zip-test-$PID.zip"
 $zipInRoot = Join-Path $SuiteRoot "wcs-zip-test-$PID.zip"
 try {
-    $null = New-WCSZip -DestinationPath $zipTest -ExcludeDirNames '.git', 'Logs', 'Backups'
+    $null = New-WCSZip -DestinationPath $zipTest
     # Destination inside the source root must not end up inside itself.
-    $null = New-WCSZip -DestinationPath $zipInRoot -ExcludeDirNames '.git', 'Logs', 'Backups'
+    $null = New-WCSZip -DestinationPath $zipInRoot
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $z = [System.IO.Compression.ZipFile]::OpenRead($zipTest)
     $zipEntries = @($z.Entries | ForEach-Object { $_.FullName })
@@ -304,7 +307,8 @@ try {
     Test-SuiteCheck -Name 'Zip: archive contains the suite files' -Pass ($zipEntries.Count -gt 50) -Detail "$($zipEntries.Count) entries"
     Test-SuiteCheck -Name 'Zip: entries keep directory structure (nested entries)' -Pass (@($zipEntries | Where-Object { $_ -match '/' }).Count -gt 50)
     Test-SuiteCheck -Name 'Zip: Runners/Run-Menu.ps1 archived under its folder' -Pass ($zipEntries -contains 'Runners/Run-Menu.ps1')
-    Test-SuiteCheck -Name 'Zip: all 14 Manifest.psd1 present (no name collisions)' -Pass (@($zipEntries | Where-Object { $_ -like '*/Manifest.psd1' }).Count -eq 14)
+    Test-SuiteCheck -Name "Zip: all $($expectedCleanups.Count) Manifest.psd1 present (no name collisions)" -Pass (@($zipEntries | Where-Object { $_ -like '*/Manifest.psd1' }).Count -eq $expectedCleanups.Count)
+    Test-SuiteCheck -Name 'Zip: no machine inventories or personal settings' -Pass (@($zipEntries | Where-Object { $_ -like 'Audit/*.csv' -or $_ -like 'Config/*' }).Count -eq 0)
     Test-SuiteCheck -Name 'Zip: no legacy runners in archive' -Pass (@($zipEntries | Where-Object { $_ -match 'Run-Cleanup|Run-Monthly|Restore-All' }).Count -eq 0)
     Test-SuiteCheck -Name 'Zip: .git/Logs/Backups excluded' -Pass (@($zipEntries | Where-Object { $_ -match '(^|/)\.git/|(^|/)Logs/|(^|/)Backups/' }).Count -eq 0)
     $z2 = [System.IO.Compression.ZipFile]::OpenRead($zipInRoot)
@@ -313,19 +317,12 @@ try {
     Test-SuiteCheck -Name 'Zip: destination inside source root is not archived into itself' -Pass (
         (Test-Path $zipInRoot) -and
         (@($zipInRootEntries | Where-Object { $_ -like 'wcs-zip-test-*' }).Count -eq 0))
+} catch {
+    # Without this, an exception would skip the remaining checks and still count as success.
+    Test-SuiteCheck -Name 'Zip: archive is created' -Pass $false -Detail $_.Exception.Message
 } finally {
     if (Test-Path $zipTest) { Remove-Item $zipTest -Force -ErrorAction SilentlyContinue }
     if (Test-Path $zipInRoot) { Remove-Item $zipInRoot -Force -ErrorAction SilentlyContinue }
-}
-
-# --- 5. Menu smoke test (non-interactive, preview only; nothing should change) --------
-$menuScript = Join-Path $SuiteRoot 'Runners\Run-Menu.ps1'
-if (Test-Path $menuScript) {
-    $smokeTopics = @('ServicesTasks', 'PrivacySettings', 'WindowsUpdates', 'OneDrive', 'Maintenance', 'DNS', 'PowerPlan', 'Privacy', 'Browsers', 'Network')
-    Write-Host 'Running menu smoke test (non-interactive, preview) - this runs cleanup previews only...'
-    $smokeOutput = & $menuScript -NonInteractive -Level 2 -Topics $smokeTopics 2>&1
-    $smokeExit = $LASTEXITCODE
-    Test-SuiteCheck -Name 'Smoke: Runners\Run-Menu.ps1 -NonInteractive preview exits 0' -Pass ($smokeExit -eq 0)
 }
 
 # --- 5b. Launcher checks ---------------------------------------------------------------
@@ -334,17 +331,6 @@ Test-SuiteCheck -Name 'Launcher: has -ZipUrl, -InstallDir, -Launch, -WhatIf para
     (Get-Content -Raw (Join-Path $SuiteRoot 'Launcher.ps1') -ErrorAction SilentlyContinue) -match '\[string\]\$InstallDir' -and
     (Get-Content -Raw (Join-Path $SuiteRoot 'Launcher.ps1')) -match '\[switch\]\$Launch' -and
     (Get-Content -Raw (Join-Path $SuiteRoot 'Launcher.ps1')) -match '\[switch\]\$WhatIf')
-
-Write-Host 'Running Launcher dry run (Launcher.ps1 -WhatIf)...'
-$launcherExit = $null
-if (Test-Path (Join-Path $SuiteRoot 'Launcher.ps1')) {
-    # Capture ALL streams (*>&1): the launcher prints via Write-Host (information
-    # stream 6), which plain 2>&1 does not capture - that made this check fail on CI.
-    $out = & (Join-Path $SuiteRoot 'Launcher.ps1') -WhatIf *>&1
-    $launcherExit = $LASTEXITCODE
-    Test-SuiteCheck -Name 'Smoke: Launcher.ps1 -WhatIf exits 0' -Pass ($launcherExit -eq 0)
-    Test-SuiteCheck -Name 'Smoke: Launcher.ps1 -WhatIf prints the dry-run (does not download)' -Pass ((($out | Out-String) -replace '\x1b\[[0-9;]*m', '') -match 'dry run')
-}
 
 # --- 5c. Launcher one-liner docs + PS 5.1 compatibility --------------------------------
 $launcherText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Launcher.ps1') -ErrorAction SilentlyContinue
@@ -401,28 +387,8 @@ Test-SuiteCheck -Name $dotVarName -Pass ($dotVarChained.Count -eq 0) -Detail ($d
 $engineText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\CleanupEngine.ps1') -ErrorAction SilentlyContinue
 Test-SuiteCheck -Name 'Engine: Set-WCSRegistryEntry has no [ValidateSet] on optional -Type (unbound read throws)' -Pass (
     $engineText -match '\[string\]\$Type' -and $engineText -notmatch '\[ValidateSet\([^\)]*\)\]\s*\r?\n\s*\[string\]\$Type')
-Test-SuiteCheck -Name 'Engine: -Type read via $PSBoundParameters (safe when unbound) and key created via Test-Path' -Pass (
-    $engineText -match '\$PSBoundParameters\.ContainsKey\(''Type''\)' -and $engineText -match 'Test-Path -LiteralPath \$Entry\.Path')
 Test-SuiteCheck -Name 'Engine: Get-WCSRegistryValue reads value via .($Entry.Name)' -Pass (
-    $engineText -match '\.\(\$Entry\.Name\)')
-
-# --- 5e. Menu: Enter must be accepted immediately (not retried) ------------------------
-$menuText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\WCS.Menu.ps1') -ErrorAction SilentlyContinue
-Test-SuiteCheck -Name 'Menu: Get-WCSMenuInput returns empty string immediately (Enter = accept, no retry loop)' -Pass (
-    $menuText -match 'if \(\$null -eq \$value\) \{ return \$null \}' -and $menuText -match 'return \(\[string\]\$value\)\.Trim\(\)')
-$topicEnter = '$input -eq ' + "''" + ') { return $selection }'
-$levelEnter = '$choice -eq ' + "''" + ') { return $defaultKey }'
-Test-SuiteCheck -Name 'Menu: topic menu accepts empty input as "accept selection"' -Pass ($menuText -match [regex]::Escape($topicEnter))
-Test-SuiteCheck -Name 'Menu: level menu treats Enter as the default level' -Pass ($menuText -match [regex]::Escape($levelEnter))
-Test-SuiteCheck -Name 'Menu: always exits explicitly (exit 0 on success - no stale $LASTEXITCODE leak to Run-Menu)' -Pass ($menuText -match '(?m)^exit 0\s*$')
-
-# --- 5f. Failure isolation + launcher hygiene ------------------------------------------
-$instSoft = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Cleanups\InstalledSoftware\Disable-InstalledSoftware.ps1') -ErrorAction SilentlyContinue
-Test-SuiteCheck -Name 'InstalledSoftware: UWP removal is per-app try/catch (one denied package cannot abort the run)' -Pass (
-    $instSoft -match 'Could not remove UWP app' -and $instSoft -match 'Could not remove provisioned app' -and $instSoft -match 'Could not start uninstaller')
-Test-SuiteCheck -Name 'Launcher: wipes old install dir with retry and falls back to a fresh dir when locked' -Pass (
-    $launcherText -match 'was locked - using a fresh dir' -and $launcherText -match 'for \(\$i = 0; \$i -lt 3')
-Test-SuiteCheck -Name 'Launcher: warns when extracted suite lacks Cleanups\\ or Runners\\' -Pass ($launcherText -match 'looks incomplete')
+    $engineText -match '\.\(\$Entry\.Name\)' -or $engineText -match 'Get-WCSRegistryRaw -Path \$Entry\.Path')
 
 # --- 6. Independence from the previous project ---------------------------------------
 $previousProjectRefs = @('run-full-debloat', 'run-monthly-debloat', 'startup-bloat', 'windows-speedup')
@@ -437,38 +403,17 @@ foreach ($ref in $previousProjectRefs) {
     Test-SuiteCheck -Name "No references to previous project ('$ref')" -Pass ($hits.Count -eq 0)
 }
 
-# --- 9. Feature tests: parallel preview, -Quick mode, scheduler, backup review --------
-# 9a. Menu wiring: new switches exist and are forwarded -------------------------------
-Test-SuiteCheck -Name 'Menu: param block has -Quick/-NoParallel/-MaxParallel/-ScheduleDays/-ReviewBackups' -Pass (
-    $menuText -match '\[switch\]\$Quick' -and
-    $menuText -match '\[switch\]\$NoParallel' -and
-    $menuText -match '\[int\]\$MaxParallel = 4' -and
-    $menuText -match '\[int\]\$ScheduleDays = -1' -and
-    $menuText -match '\[switch\]\$ReviewBackups')
-Test-SuiteCheck -Name 'Menu: -Apply + -Quick is rejected with exit 1 (quick is preview-only)' -Pass (
-    $menuText -match 'if \(\$Apply -and \$Quick\)' -and
-    $menuText -match 'preview-only fast mode and cannot be combined with -Apply')
-Test-SuiteCheck -Name 'Menu: preview runs in a runspace pool; -Apply/-NoParallel/single job stay sequential' -Pass (
-    $menuText -match '\[runspacefactory\]::CreateRunspacePool' -and
-    $menuText -match 'if \(\$Apply -or \$NoParallel -or \$jobs\.Count -eq 1\)' -and
-    $menuText -match 'Invoke-WCSParallelCleanups')
-Test-SuiteCheck -Name 'Menu: -Quick forwarded only to the heavy scanners via Get-WCSCleanupJobArgs' -Pass (
-    $menuText -match 'function Get-WCSCleanupJobArgs' -and
-    (@([regex]::Matches($menuText, 'jobArgs\[''Quick''\] = \$true')).Count -ge 2) -and
-    $menuText -match 'Disable-ServicesAndTasks\.ps1' -and
-    $menuText -match 'Disable-InstalledSoftware\.ps1' -and
-    $menuText -match 'Disable-TempAndJunkFiles\.ps1')
-Test-SuiteCheck -Name 'Menu: Save-WCSPreferences preserves an existing AutoReRunDays' -Pass (
-    $menuText -match '\$existing = Read-WCSPreferences' -and
-    $menuText -match 'AutoReRunDays = \$autoDays')
-Test-SuiteCheck -Name 'Menu: action 4 schedules from AutoReRunDays pref (0 = unregister), action 5 runs review tool' -Pass (
-    $menuText -match 'Register-WCSReRunTask -Days \(\[int\]\$ans\)' -and
-    $menuText -match 'Register-WCSReRunTask -Days \$defaultDays' -and
-    $menuText -match 'Tools\\Review-WCSBackup\.ps1')
-Test-SuiteCheck -Name 'Runner: Run-Menu.ps1 forwards the new switches' -Pass (
-    (Get-Content -Raw (Join-Path $SuiteRoot 'Runners\Run-Menu.ps1') -ErrorAction SilentlyContinue) -match '\[switch\]\$Quick' -and
-    (Get-Content -Raw (Join-Path $SuiteRoot 'Runners\Run-Menu.ps1') -ErrorAction SilentlyContinue) -match '\[int\]\$ScheduleDays = -1' -and
-    (Get-Content -Raw (Join-Path $SuiteRoot 'Runners\Run-Menu.ps1') -ErrorAction SilentlyContinue) -match '\[switch\]\$ReviewBackups')
+# --- 9. Menu, scheduler and tools ------------------------------------------------------
+$menuText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\WCS.Menu.ps1') -ErrorAction SilentlyContinue
+$runnerText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Runners\Run-Menu.ps1') -ErrorAction SilentlyContinue
+function Get-SuiteParameterNames {
+    param([string]$Path)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    return @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath } | Sort-Object)
+}
+Test-SuiteCheck -Name 'Runner: Run-Menu.ps1 accepts exactly the parameters of Core\WCS.Menu.ps1' -Pass (
+    ((Get-SuiteParameterNames (Join-Path $SuiteRoot 'Runners\Run-Menu.ps1')) -join ',') -eq ((Get-SuiteParameterNames (Join-Path $SuiteRoot 'Core\WCS.Menu.ps1')) -join ','))
+Test-SuiteCheck -Name 'Menu: preview jobs are refused without -WhatIf' -Pass ($menuText -match "if \(-not \`$job\.Args\['WhatIf'\]\) \{ throw")
 
 # 9b. -Quick on the heavy cleanup scripts ---------------------------------------------
 $quickScripts = @(
@@ -483,11 +428,7 @@ foreach ($rel in $quickScripts) {
 $instText = Get-Content -Raw -Path (Join-Path $SuiteRoot $quickScripts[0]) -ErrorAction SilentlyContinue
 Test-SuiteCheck -Name 'Quick: InstalledSoftware builds a single-pass Uninstall index and skips the provisioned scan' -Pass (
     $instText -match 'function Get-SuiteUninstallIndex' -and
-    $instText -match 'Provisioned-package full scan skipped \(-Quick\)')
-$tjText = Get-Content -Raw -Path (Join-Path $SuiteRoot $quickScripts[1]) -ErrorAction SilentlyContinue
-Test-SuiteCheck -Name 'Quick: TempAndJunkFiles skips the recursive FilePatterns scan in -Quick mode' -Pass (
-    $tjText -match 'if \(\$Quick\)' -and
-    $tjText -match 'Get-ChildItem -Path \$resolved -Include \$pattern -Recurse')
+    $instText -match 'Provisioned-package scan skipped \(-Quick\)')
 $wsText = Get-Content -Raw -Path (Join-Path $SuiteRoot $quickScripts[2]) -ErrorAction SilentlyContinue
 Test-SuiteCheck -Name 'Quick: ServicesAndTasks probes exact names directly and skips the OneDrive pattern scan' -Pass (
     $wsText -match 'Get-Service -Name \$Entry\.Name' -and
@@ -503,17 +444,19 @@ Test-SuiteCheck -Name 'Scheduler: -Days -1 resolves AutoReRunDays pref, fallback
     ((Get-WCSReRunDays -Days -1 -Prefs ([pscustomobject]@{ AutoReRunDays = 3 })) -eq 3) -and
     ((Get-WCSReRunDays -Days -1 -Prefs ([pscustomobject]@{})) -eq 7) -and
     ((Get-WCSReRunDays -Days 5) -eq 5))
-Test-SuiteCheck -Name 'Scheduler: task command line honors stored Level/Topics (fallback -Level 4)' -Pass (
-    ((Get-WCSReRunActionArguments -Prefs ([pscustomobject]@{})) -match '-Level 4') -and
+Test-SuiteCheck -Name 'Scheduler: task command line honors stored Level/Topics (fallback -Level 1)' -Pass (
+    ((Get-WCSReRunActionArguments -Prefs ([pscustomobject]@{})) -match '-Level 1') -and
     ((Get-WCSReRunActionArguments -Prefs ([pscustomobject]@{ Level = '2'; Topics = @('ServicesTasks', 'PrivacySettings') })) -match '-Level 2') -and
     ((Get-WCSReRunActionArguments -Prefs ([pscustomobject]@{ Level = '2'; Topics = @('ServicesTasks', 'PrivacySettings') })) -match 'ServicesTasks,PrivacySettings'))
 Test-SuiteCheck -Name 'Scheduler: -WhatIf register/unregister previews return $true without touching the system' -Pass (
     (Register-WCSReRunTask -Days 3 -WhatIf -Prefs ([pscustomobject]@{})) -eq $true -and
     (Register-WCSReRunTask -Days 0 -WhatIf -Prefs ([pscustomobject]@{})) -eq $true)
 $schedText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\WCS.Scheduler.ps1') -ErrorAction SilentlyContinue
-Test-SuiteCheck -Name 'Scheduler: registers as SYSTEM, admin-gated, -Days range -1..365, reads AutoReRunDays' -Pass (
+Test-SuiteCheck -Name 'Scheduler: registers for the current user (not SYSTEM), elevated, not from the temp folder' -Pass (
     $schedText -match 'ValidateRange\(-1, 365\)' -and
-    $schedText -match "-User 'SYSTEM'" -and
+    $schedText -notmatch "-User 'SYSTEM'" -and
+    $schedText -match '-LogonType Interactive -RunLevel Highest' -and
+    $schedText -match 'The suite is in the temp folder' -and
     $schedText -match 'Test-WCSIsAdmin' -and
     $schedText -match 'AutoReRunDays' -and
     $schedText -match 'if \(\$Days -eq 0\)')
@@ -582,36 +525,6 @@ if ($null -ne $cachesManifest) {
 } else {
     Test-SuiteCheck -Name 'WSL caches: manifest imports' -Pass $false
 }
-Test-SuiteCheck -Name 'Smoke: Clear-WSLCaches -List exits 0' -Pass (
-    $null -ne $cacheTool -and
-    ((& (Join-Path $SuiteRoot 'Tools\Clear-WSLCaches.ps1') -List *>&1 | Out-String) -match 'WSL cache categories'))
-Test-SuiteCheck -Name 'Smoke: Compact-WSLVHDX -WhatIf exits 0 (no shutdown)' -Pass (
-    $null -ne $compactTool -and
-    ((& (Join-Path $SuiteRoot 'Tools\Compact-WSLVHDX.ps1') -WhatIf *>&1 | Out-String) -notmatch 'FAILED'))
-
-# 9e. Smoke: new CLI surfaces exit cleanly ----------------------------------------------
-Write-Host 'Running feature smokes (-ReviewBackups, -Apply -Quick reject, -Quick preview)...'
-$revOut = & $menuScript -ReviewBackups *>&1
-Test-SuiteCheck -Name 'Smoke: Run-Menu -ReviewBackups exits 0 (lists records, no restore)' -Pass ($LASTEXITCODE -eq 0)
-
-$null = & $menuScript -NonInteractive -Level 2 -Apply -Quick *>&1
-Test-SuiteCheck -Name 'Smoke: -Apply + -Quick exits 1 immediately' -Pass ($LASTEXITCODE -eq 1)
-
-$quickOut = & $menuScript -NonInteractive -Level 2 -Topics 'ServicesTasks' -Quick *>&1
-$quickExit = $LASTEXITCODE
-$quickPlain = (($quickOut | Out-String) -replace '\x1b\[[0-9;]*m', '')
-# On failure, dump the captured output so CI logs show WHY the preview exited nonzero.
-if ($quickExit -ne 0) {
-    Write-Host "--- Quick smoke output (exit $quickExit) - error lines ---"
-    @($quickOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -or ($_ -is [System.Management.Automation.WarningRecord]) }) | ForEach-Object { Write-Host "  ERR/WARN: $_" }
-    Write-Host "--- Quick smoke output - last 25 lines ---"
-    ($quickPlain -split "`n") | Select-Object -Last 25 | ForEach-Object { Write-Host "  $_" }
-    Write-Host '--- end quick smoke output ---'
-}
-Test-SuiteCheck -Name 'Smoke: -NonInteractive -Level 2 -Topics ServicesTasks -Quick preview exits 0' -Pass ($quickExit -eq 0)
-Test-SuiteCheck -Name 'Smoke: quick preview header shows +quick and +parallel modes' -Pass (
-    $quickPlain -match '\+quick' -and $quickPlain -match '\+parallel')
-
 # --- 10. Hardening regressions (deep-review fixes) --------------------------------------
 
 # 10a. Backups: a second run must never overwrite the ORIGINAL pre-change record.
@@ -724,17 +637,7 @@ Test-SuiteCheck -Name 'ExtremeExtras: WpnUserService is protected and no longer 
     $null -ne $extManifest -and
     @($extManifest.Services | Where-Object { $_.Name -like 'WpnUserService*' }).Count -eq 0 -and
     @($extManifest.ProtectedPatterns) -contains 'WpnUserService*' -and
-    $extText.Contains('Test-SuiteIsProtected'))
-
-# 10e. TempAndJunkFiles: Package Cache is not junk; admin-only steps are gated.
-$tjManifest = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Cleanups\TempAndJunkFiles\Manifest.psd1') -ErrorAction SilentlyContinue
-$tjText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Cleanups\TempAndJunkFiles\Disable-TempAndJunkFiles.ps1') -ErrorAction SilentlyContinue
-Test-SuiteCheck -Name 'TempAndJunkFiles: Package Cache removed from junk targets (installer payloads)' -Pass (
-    $tjManifest -notmatch "'%PROGRAMDATA%\\Package Cache',")
-Test-SuiteCheck -Name 'TempAndJunkFiles: admin gates for system dirs, event logs, defrag' -Pass (
-    ($tjText -match 'Skipped \(Admin\): clear event logs') -and
-    ($tjText -match 'Skipped \(Admin\): defragment') -and
-    ($tjText -match '\$resolved -like "\$\(\$env:SystemRoot\)\\\*"'))
+    $extText.Contains('Invoke-SuiteServiceEntry'))
 
 # 10f. Network: static DNS on a DHCP interface must survive restore.
 $netText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Cleanups\Network\Disable-Network.ps1') -ErrorAction SilentlyContinue
@@ -756,23 +659,15 @@ Test-SuiteCheck -Name 'PowerPlan: PowerPlanState backup (previous scheme + hiber
 Test-SuiteCheck -Name 'PowerPlan: restore reactivates PreviousActiveScheme and restores hibernation ON/OFF' -Pass (
     ($ppRestoreText -match 'PreviousActiveScheme') -and ($ppRestoreText -match 'HIBERNATE \$onOff'))
 
-# 10h. Menu/entry points: apply safety + honest failures + -WhatIf support.
-$menuText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\WCS.Menu.ps1') -ErrorAction SilentlyContinue
-$runnerText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Runners\Run-Menu.ps1') -ErrorAction SilentlyContinue
+# 10h. Menu/entry points: apply safety.
 Test-SuiteCheck -Name 'Menu: both entry scripts support -WhatIf (SupportsShouldProcess)' -Pass (
     ($menuText -match 'CmdletBinding\(SupportsShouldProcess = \$true\)') -and
     ($runnerText -match 'CmdletBinding\(SupportsShouldProcess = \$true\)'))
-Test-SuiteCheck -Name 'Menu: apply requires confirmation (-AutoApprove), aborts without a restore point' -Pass (
-    ($menuText -match 'function Confirm-WCSApply') -and
-    (@(Select-String -Path (Join-Path $SuiteRoot 'Core\WCS.Menu.ps1') -Pattern 'Apply aborted: no System Restore point').Count -ge 2))
+Test-SuiteCheck -Name 'Menu: every apply goes through confirmation and restore point (Invoke-WCSApply)' -Pass (
+    (@([regex]::Matches($menuText, 'Invoke-WCSTopicCleanups [^\r\n]* -Apply\b(?!:)')).Count -eq 1) -and
+    ($menuText -match 'Apply aborted: no System Restore point'))
 Test-SuiteCheck -Name 'Menu: missing cleanup script aborts job construction (no partial apply)' -Pass (
     $menuText -match 'Write-Error "  Missing script:')
-Test-SuiteCheck -Name 'Menu: sequential runner fails on Write-Error (-ErrorAction Stop)' -Pass (
-    $menuText -match '& \$job\.Path \@argHash -ErrorAction Stop')
-Test-SuiteCheck -Name 'Menu: preferences written atomically (temp file + Move-Item)' -Pass (
-    $menuText -match 'Move-Item -Path \$tmp -Destination \$file -Force')
-Test-SuiteCheck -Name 'Menu: -ScheduleDays forwards -WhatIf to the scheduler' -Pass (
-    $menuText -match 'Register-WCSReRunTask -Days \$ScheduleDays -WhatIf:\$WhatIfPreference')
 
 # 10i. Scheduler: SYSTEM task hardening + argument-injection validation.
 Test-SuiteCheck -Name 'Scheduler: task action uses -NoProfile -ExecutionPolicy Bypass and System32 PowerShell preferred' -Pass (
@@ -780,7 +675,7 @@ Test-SuiteCheck -Name 'Scheduler: task action uses -NoProfile -ExecutionPolicy B
     ($schedText -match 'if \(Test-Path \$systemPs\) \{ return \$systemPs \}'))
 $injectedArgs = Get-WCSReRunActionArguments -Prefs ([pscustomobject]@{ Level = '4 -AllowRisky'; Topics = @('ServicesTasks', 'Bad;Topic') })
 Test-SuiteCheck -Name 'Scheduler: hostile stored Level/Topics cannot inject task arguments' -Pass (
-    ($injectedArgs -match '-Level 4') -and
+    ($injectedArgs -match '-Level 1 ') -and
     ($injectedArgs -notmatch '-AllowRisky') -and
     ($injectedArgs -notmatch 'Bad;Topic') -and
     ($injectedArgs -match "ServicesTasks"))
@@ -795,8 +690,8 @@ Test-SuiteCheck -Name 'Engine: service restore uses -ErrorAction Stop (no fake s
 $toolText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Tools\Restore-WCSBackup.ps1') -ErrorAction SilentlyContinue
 Test-SuiteCheck -Name 'Restore tool: no bare $WhatIf variable (only $WhatIfPreference)' -Pass (
     ($toolText -notmatch '\(-not \$WhatIf\)') -and ($toolText -notmatch '-WhatIf:\$WhatIf(?![A-Za-z])'))
-Test-SuiteCheck -Name 'Restore tool: single-owner restore (no duplicate registry passes) + error propagation' -Pass (
-    ($toolText -match '\$ownedCleanups') -and ($toolText -match '-WhatIf:\$WhatIfPreference -ErrorAction Stop'))
+Test-SuiteCheck -Name 'Restore tool: covers every cleanup of the engine, last applied first' -Pass (
+    ($toolText -match 'Get-SuiteCleanupNames') -and ($toolText -match '\$i = \$known\.Count - 1'))
 
 # 10k. Updates + audits + zip helper hardening.
 $updatesText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\WCS.Updates.ps1') -ErrorAction SilentlyContinue
@@ -804,14 +699,6 @@ Test-SuiteCheck -Name 'Updates: re-debloat forwards Topics/AllowRisky via HASHTA
     ($updatesText -match '\[string\[\]\]\$Topics') -and
     ($updatesText -match "\`$menuArgs\['Topics'\]") -and
     ($updatesText -match '& \$menu \@menuArgs'))
-# Behavioral: the exact menu-action-3 call shape must not throw a MaxParallel binding error.
-. (Join-Path $SuiteRoot 'Core\WCS.Updates.ps1')
-$redebloatOut = Invoke-WCSDebloatAfterUpdates -Level Balanced -Topics @('PowerPlan') *>&1
-$redebloatText = ($redebloatOut | Out-String)
-Test-SuiteCheck -Name 'Updates: re-debloat with Topics binds correctly (no MaxParallel transformation error)' -Pass (
-    ($redebloatText -notmatch 'MaxParallel') -and
-    ($redebloatText -notmatch 'Cannot process argument transformation') -and
-    ($redebloatText -match 'Topics: PowerPlan'))
 $auditStateText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Audit\Audit-State.ps1') -ErrorAction SilentlyContinue
 Test-SuiteCheck -Name 'Audit-State: PathPattern compared with -like (wildcards work)' -Pass (
     $auditStateText -match '\$pathIsPattern -and \$_\.TaskPath -like \$path')
@@ -821,21 +708,6 @@ Test-SuiteCheck -Name 'Check-SystemHealth: repair steps hard admin-gated (scan s
 $zipHelperText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Tools\New-WCSZip.ps1') -ErrorAction SilentlyContinue
 Test-SuiteCheck -Name 'New-WCSZip: LiteralPath for wildcard-safe source handling' -Pass (
     ($zipHelperText -match 'Resolve-Path -LiteralPath') -and ($zipHelperText -match 'Get-ChildItem -LiteralPath'))
-
-# 10m. Updates: per-package (-PackageIds) and --force winget support.
-# (README documents Invoke-WCSUpdateManager -PackageIds/-Force/-IncludeUnknown.)
-$updatesText = Get-Content -Raw -Path (Join-Path $SuiteRoot 'Core\WCS.Updates.ps1') -ErrorAction SilentlyContinue
-Test-SuiteCheck -Name 'Updates: -PackageIds/-Force/-IncludeUnknown supported, --include-unknown in default winget cmd' -Pass (
-    ($updatesText -match 'PackageIds = @\(\)') -and
-    ($updatesText -match '\[switch\]\$Force') -and
-    ($updatesText -match '\[switch\]\$IncludeUnknown') -and
-    ($updatesText -match "'--include-unknown'") -and
-    ($updatesText -match '--force') -and
-    ($updatesText -match '--id.*\$id'))
-
-# 10l. Smoke: -WhatIf now binds on the entry point (scheduler preview path).
-$null = & $menuScript -ScheduleDays 3 -WhatIf *>&1
-Test-SuiteCheck -Name 'Smoke: Run-Menu -ScheduleDays 3 -WhatIf exits 0 (preview, no registration)' -Pass ($LASTEXITCODE -eq 0)
 
 Write-Host ''
 Write-Host "Results: $($script:Passed) passed, $($script:Failed) failed"
