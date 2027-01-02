@@ -24,61 +24,50 @@ jobs:
       - name: Determine & validate tag
         id: tag
         shell: pwsh
+        env:
+          # Inputs go through the environment: inline expressions would be executed as code.
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          $tag = '${{ github.ref_name }}'
-          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
-            $tag = '${{ github.event.inputs.version }}'
-            if (-not $tag.StartsWith('v')) { $tag = "v$tag" }
-          }
-          $versionFile = (Get-Content VERSION -Raw -ErrorAction Stop).Trim()
-          if ($tag.Trim() -ne "v$versionFile") {
-            Write-Error "Tag '$tag' must match VERSION file 'v$versionFile'."
-            exit 1
-          }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_VERSION.Trim() } else { $env:GITHUB_REF_NAME }
+          if (-not $tag.StartsWith('v')) { $tag = "v$tag" }
+          $version = (Get-Content VERSION -Raw -ErrorAction Stop).Trim()
+          if ($tag -ne "v$version") { Write-Error "Tag '$tag' must match VERSION file 'v$version'."; exit 1 }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
 
-      - name: Validate before packaging (structural tests)
+      - name: Tests (PowerShell 7)
         shell: pwsh
-        run: pwsh -NoProfile -File Tests\Invoke-SuiteTests.ps1
+        run: pwsh -NoProfile -File Tests\Invoke-AllTests.ps1
 
-      - name: Validate before packaging (Windows PowerShell 5.1 parser)
+      - name: Tests (Windows PowerShell 5.1)
         shell: pwsh
-        run: |
-          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          if (Test-Path $ps51) {
-            & $ps51 -NoProfile -ExecutionPolicy Bypass -File Tests\Invoke-PS51ParseCheck.ps1
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File Tests\Invoke-AllTests.ps1
 
-      - name: Build zip + SHA256 checksums
+      - name: Build zip, checksum and release notes
         id: build
         shell: pwsh
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          $tag = "${{ steps.tag.outputs.tag }}"
-          $zip = "WindowsCleanupSuite-$tag.zip"
-          # Compress-Archive flattens all entries to file names (even with
-          # relative paths), so same-named files like the 14 Manifest.psd1
-          # collide. New-WCSZip keeps the directory structure via .NET ZipFile.
+          $zip = "WindowsCleanupSuite-$($env:TAG).zip"
           . .\Tools\New-WCSZip.ps1
-          $count = New-WCSZip -DestinationPath $zip -ExcludeDirNames '.git', 'Logs', 'Backups'
-          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
-          "$hash  $zip" | Set-Content "$zip.SHA256" -Encoding ASCII
-          Write-Host "Built $zip ($count files) and $zip.SHA256"
+          $count = New-WCSZip -DestinationPath $zip
+          "$((Get-FileHash -Path $zip -Algorithm SHA256).Hash)  $zip" | Set-Content "$zip.SHA256" -Encoding ASCII
+          Write-Host "Built $zip ($count files)"
+          # Release notes: only the section of this version.
+          $version = [regex]::Escape($env:TAG.TrimStart('v'))
+          $section = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## \[$version\].*?(?=^## \[|\z)").Value
+          if (-not $section) { Write-Error "CHANGELOG.md has no section for $($env:TAG)."; exit 1 }
+          $section | Set-Content release-notes.md -Encoding UTF8
           "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
 
       - name: Create GitHub Release
         shell: pwsh
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          ZIP: ${{ steps.build.outputs.zip }}
         run: |
-          $tag = "${{ steps.tag.outputs.tag }}"
-          $zip = "${{ steps.build.outputs.zip }}"
-          $sha = "$zip.SHA256"
-          $title = "WindowsCleanupSuite $tag"
-          $assets = @((Join-Path $env:GITHUB_WORKSPACE $zip), (Join-Path $env:GITHUB_WORKSPACE $sha))
-          # gh release create fails when the release already exists; delete it
-          # first so re-pushing a tag (e.g. after a history rewrite) works.
-          $existing = gh release view $tag -R ${{ github.repository }} --json tagName -q .tagName 2>$null
-          if ($existing) {
-            Write-Host "Release $tag already exists - deleting it before recreating."
-            gh release delete $tag --yes -R ${{ github.repository }}
-          }
-          gh release create $tag --title $title --notes-file CHANGELOG.md -R ${{ github.repository }} $assets
+          # Re-running a tag replaces its release.
+          gh release view $env:TAG --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { gh release delete $env:TAG --yes }
+          gh release create $env:TAG --title "WindowsCleanupSuite $($env:TAG)" --notes-file release-notes.md $env:ZIP "$($env:ZIP).SHA256"
+          exit $LASTEXITCODE
